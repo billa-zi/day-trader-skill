@@ -27,7 +27,9 @@ def main():
         print("last error:", mt5.last_error())
         return 1
     os.makedirs(OUT, exist_ok=True)
-    now = datetime.datetime.utcnow()
+    # Timezone-aware on purpose: MetaTrader5 reads a naive datetime as LOCAL time, so a naive
+    # utcnow() on a UTC+3 PC cut the range 3 hours short (the export stopped at 9:35 ET).
+    now = datetime.datetime.now(datetime.timezone.utc)
     code = 0
     for sym in SYMBOLS:
         if not mt5.symbol_select(sym, True):
