@@ -115,22 +115,18 @@ def trading_day_for(d, cls):
     return trading_day(d)
 
 
-def gold_hours_open(now_utc, hours):
-    """Is XAUUSD trading at now_utc (naive UTC)? hours is "HH:MM-HH:MM" in Exness server time
-    (GMT+0), copied from MT5 (Specification, Sessions); Mon-Fri by server date.
-    None when hours is not set or not readable."""
-    if not hours:
-        return None
-    try:
-        a, b = [int(x) * 60 + int(y) for x, y in (p.strip().split(":") for p in str(hours).split("-"))]
-    except ValueError:
-        return None
-    if not (0 <= a < 1440 and 0 <= b <= 1440) or a == b:
-        return None
-    if now_utc.weekday() >= 5:
-        return False
-    m = now_utc.hour * 60 + now_utc.minute
-    return (a <= m < b) if a < b else (m >= a or m < b)
+def gold_open_et(now_et):
+    """Is XAUUSD trading at Exness at now_et (New York time)? Exness gold follows US daylight
+    saving, so in New York time it is the same all year: Sunday 18:05 to Friday 16:58, with a
+    daily break 17:00-18:05 (22:00-23:05 UTC in winter, 21:00-22:05 UTC in summer)."""
+    wd, m = now_et.weekday(), now_et.hour * 60 + now_et.minute
+    if wd == 5:
+        return False                       # Saturday: closed
+    if wd == 6:
+        return m >= 18 * 60 + 5            # Sunday: the week opens at 18:05
+    if wd == 4 and m >= 16 * 60 + 58:
+        return False                       # Friday: the week closes at 16:58
+    return not (17 * 60 <= m < 18 * 60 + 5)   # the daily break
 # --- end asset calendar ---
 HHMM = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 CENT = 0.005
@@ -259,16 +255,11 @@ def _shift(t, hours):
 
 def window_check(now_et, c, cls="stock", now_utc=None):
     """Reasons an entry cannot be placed now (New York time). Empty when the window is off.
-    Stocks follow the NYSE session; gold trades only in "gold_hours" (Mon-Fri, server time);
-    bitcoin is 24/7 (no close)."""
-    if cls == "gold":
-        open_ = gold_hours_open(now_utc or eastern_to_utc(now_et), c.get("gold_hours"))
-        if open_ is None:
-            return ["window: set \"gold_hours\" in trader/config.json to XAUUSD's trading hours "
-                    "from MT5 (Specification, Sessions), as \"HH:MM-HH:MM\" in server time (GMT+0)"], []
-        if not open_:
-            return ["window: XAUUSD is outside its trading hours (%s server time, Mon-Fri)"
-                    % c.get("gold_hours")], []
+    Stocks follow the NYSE session; gold follows Exness's XAUUSD hours; bitcoin is 24/7."""
+    if cls == "gold" and not gold_open_et(now_et):
+        return ["window: XAUUSD is closed now (%s New York). Exness gold trades Sunday 18:05 to "
+                "Friday 16:58 New York time, with a daily break 17:00-18:05"
+                % now_et.strftime("%a %H:%M")], []
     before = hhmm(c.get("no_entries_before"), "no_entries_before")
     after = hhmm(c.get("no_entries_after"), "no_entries_after")
     if before is None and after is None:

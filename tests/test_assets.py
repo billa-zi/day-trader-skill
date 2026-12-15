@@ -22,8 +22,7 @@ def btc(price=60000.0):
 
 
 CFG = {"paper": True, "budget": 10000, "max_loss_per_trade_usd": 500, "max_daily_loss_usd": 1000,
-       "no_entries_before": "00:00", "no_entries_after": "23:59",
-       "gold_hours": "01:00-23:00"}    # a test value, not Exness's real hours
+       "no_entries_before": "00:00", "no_entries_after": "23:59"}
 
 
 def verdict(order, price, now_utc):
@@ -60,7 +59,7 @@ class GoldAndBtcOrders(unittest.TestCase):
         # Sat 2026-10-17 11:00 New York
         v = verdict(gold(), 2652.0, datetime.datetime(2026, 10, 17, 15, 0))
         self.assertEqual(v["verdict"], "BLOCK")
-        self.assertTrue(any("outside its trading hours" in r for r in v["reasons"]), v["reasons"])
+        self.assertTrue(any("XAUUSD is closed now" in r for r in v["reasons"]), v["reasons"])
 
     def test_btc_on_a_saturday_passes(self):
         v = verdict(btc(), 60100.0, datetime.datetime(2026, 10, 17, 15, 0))
@@ -148,32 +147,38 @@ class AnalystRefusesGoldAndBtc(unittest.TestCase):
 
 
 class GoldTradingHours(unittest.TestCase):
-    WED_NOON = datetime.datetime(2026, 10, 21, 12, 0)      # Wed 12:00 server time (UTC)
-    WED_LATE = datetime.datetime(2026, 10, 21, 23, 30)     # Wed 23:30 server time
+    """Exness XAUUSD hours, as the user's Exness timetable gives them in UTC."""
 
-    def run_with(self, hours, now):
-        cfg = dict(CFG, gold_hours=hours)
-        res = check.check([gold()], cfg, prices={"XAUUSD": 2652.0}, price_times={"XAUUSD": now},
-                          state={"orders": []}, now=now)
-        return res["results"][0]
+    def gold_at(self, now_utc):
+        res = check.check([gold()], CFG, prices={"XAUUSD": 2652.0}, price_times={"XAUUSD": now_utc},
+                          state={"orders": []}, now=now_utc)
+        return res["results"][0]["verdict"]
 
-    def test_gold_is_refused_until_its_hours_are_set(self):
-        v = self.run_with(None, self.WED_NOON)
-        self.assertEqual(v["verdict"], "BLOCK")
-        self.assertTrue(any("set \"gold_hours\"" in r for r in v["reasons"]), v["reasons"])
+    def open_utc(self, *args):
+        return check.gold_open_et(check.to_eastern(datetime.datetime(*args)))
 
-    def test_gold_outside_its_hours_is_refused(self):
-        v = self.run_with("01:00-23:00", self.WED_LATE)
-        self.assertEqual(v["verdict"], "BLOCK")
-        self.assertTrue(any("outside its trading hours" in r for r in v["reasons"]), v["reasons"])
+    def test_summer_table(self):
+        # summer: week opens Sun 22:05 UTC, daily break 21:00-22:05 UTC, week closes Fri 20:58 UTC
+        self.assertFalse(self.open_utc(2026, 10, 18, 22, 4))    # Sun, a minute before the open
+        self.assertTrue(self.open_utc(2026, 10, 18, 22, 5))     # Sun, the open
+        self.assertTrue(self.open_utc(2026, 10, 21, 20, 59))    # Wed, before the break
+        self.assertFalse(self.open_utc(2026, 10, 21, 21, 0))    # Wed, the break starts
+        self.assertFalse(self.open_utc(2026, 10, 21, 22, 4))    # Wed, still in the break
+        self.assertTrue(self.open_utc(2026, 10, 21, 22, 5))     # Wed, trading again
+        self.assertTrue(self.open_utc(2026, 10, 23, 20, 57))    # Fri, before the close
+        self.assertFalse(self.open_utc(2026, 10, 23, 20, 58))   # Fri, the weekly close
+        self.assertFalse(self.open_utc(2026, 10, 24, 12, 0))    # Sat
 
-    def test_gold_inside_its_hours_passes(self):
-        self.assertEqual(self.run_with("01:00-23:00", self.WED_NOON)["verdict"], "PASS")
+    def test_winter_table(self):
+        # winter: week opens Sun 23:05 UTC, daily break 22:00-23:05 UTC, week closes Fri 21:58 UTC
+        self.assertFalse(self.open_utc(2026, 12, 13, 23, 4))
+        self.assertTrue(self.open_utc(2026, 12, 13, 23, 5))
+        self.assertTrue(self.open_utc(2026, 12, 16, 21, 59))
+        self.assertFalse(self.open_utc(2026, 12, 16, 22, 0))
+        self.assertTrue(self.open_utc(2026, 12, 16, 23, 5))
+        self.assertTrue(self.open_utc(2026, 12, 18, 21, 57))
+        self.assertFalse(self.open_utc(2026, 12, 18, 21, 58))
 
-    def test_hours_that_cross_midnight(self):
-        self.assertTrue(check.gold_hours_open(datetime.datetime(2026, 10, 21, 23, 30), "22:00-21:00"))
-        self.assertFalse(check.gold_hours_open(datetime.datetime(2026, 10, 21, 21, 30), "22:00-21:00"))
-
-    def test_unreadable_hours_count_as_not_set(self):
-        for bad in ("", "9-5", "25:00-26:00", "10:00-10:00"):
-            self.assertIsNone(check.gold_hours_open(self.WED_NOON, bad), bad)
+    def test_the_risk_check_blocks_gold_in_the_daily_break(self):
+        self.assertEqual(self.gold_at(datetime.datetime(2026, 12, 16, 22, 30)), "BLOCK")   # winter break
+        self.assertEqual(self.gold_at(datetime.datetime(2026, 12, 16, 15, 0)), "PASS")     # Wed 10:00 ET
