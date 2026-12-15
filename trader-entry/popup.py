@@ -16,7 +16,7 @@ Layout, top to bottom:
            target-first % for each target, stop-first % and neither %, rerun non-stop (about every 6 s)
   last setup from trader/live_signals.jsonl
 
-Levels move by themselves: on every new 5-minute bar, levels.py recomputes each buy zone and each
+Levels move by themselves: every minute (each closed 1-minute bar), levels.py recomputes each buy zone and each
 "watch" row from the live S/R. An "open" row (a trade you are in) is never changed.
 
 trader/entries.json, one entry per symbol (edit it when you take or plan a trade):
@@ -375,7 +375,11 @@ class App:
                 subprocess.run([sys.executable, os.path.join(ROOT, "mt5", "export_candles.py")], cwd=ROOT,
                                capture_output=True, timeout=120, creationflags=NOWIN)
                 self.exported_bar = bar_t
-                try:                                   # each new bar: move the zones and the watch rows
+            m1 = mt5.copy_rates_from_pos("XAUUSDm", mt5.TIMEFRAME_M1, 1, 1)
+            m1_t = int(m1[0]["time"]) if m1 is not None and len(m1) else None
+            if m1_t != getattr(self, "levels_bar", None):   # every minute: move the zones and watch rows
+                self.levels_bar = m1_t
+                try:
                     levels.update(write=True)          # (an open trade is never touched)
                     self.entries = load_json("entries.json", {})
                     self.zones = load_json("live_zones.json", {})
