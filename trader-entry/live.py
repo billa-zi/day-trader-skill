@@ -50,10 +50,12 @@ def closed(sym, tf, n, secs):
 
 if not mt5.initialize():
     say("MT5 not running or not logged in: %s" % (mt5.last_error(),)); sys.exit(2)
-state = {s: {"bar": None, "inzone": False, "flags": set()} for s in CFG}
+state = {s: {"bar": None, "inzone": False, "flags": set(), "armed": True} for s in CFG}
 for s_ in CFG:                                     # don't re-announce a bar already reported
     _b = closed(s_, mt5.TIMEFRAME_M5, 3, 300)
     state[s_]["bar"] = _b[-1]["time"] if len(_b) else None
+for s_ in os.environ.get("LIVE_DISARMED", "").split(","):   # symbols whose current setup was already reported
+    if s_ in state: state[s_]["armed"] = False
 say("live watch on %s every 5 s until %s UTC" % (", ".join(CFG), args.until))
 while dt.datetime.now(UTC) < END:
     for sym, c in CFG.items():
@@ -76,9 +78,17 @@ while dt.datetime.now(UTC) < END:
         body, rng = abs(cl - o), h - l
         bull = cl > o or (rng > 0 and min(o, cl) - l > 2 * body)
         setup = l <= c["zhi"] and l >= c["stop"] and bull and cl > c["floor"]
+        # one setup per visit to the zone: re-arm once a bar trades clear above it, or closes under the stop
+        if not st["armed"] and (l > c["zhi"] + (c["zhi"] - c["zlo"]) or cl < c["stop"]):
+            st["armed"] = True
+            say("%s zone reset: the next bullish close in %.2f-%.2f is a new setup" % (sym, c["zlo"], c["zhi"]))
+        if setup and not st["armed"]:
+            setup = False
+            say("%s %s bar closed bullish in the zone again: same setup, already reported" % (sym, hm(b["time"])))
         say("%s %s bar closed O%.2f H%.2f L%.2f C%.2f %s%s" % (sym, hm(b["time"]), o, h, l, cl,
             "bull" if bull else "bear", "  -> SETUP" if setup else ""))
         if setup:
+            st["armed"] = False
             risk = cl - c["stop"]
             log_signal(symbol=sym, bar=hm(b["time"]), entry=round(cl, 2), stop=c["stop"],
                        target_2r=round(cl + 2 * risk, 2), risk=round(risk, 2))
