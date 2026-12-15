@@ -191,8 +191,35 @@ class Fetcher(object):
             raise NewsError("could not reach %s: %s" % (url, exc.reason))
 
 
-def yahoo_symbol(ticker):
-    return ticker.upper().replace(".", "-")
+# --- asset calendar (keep in sync across trader-*/ scripts; tests/test_calendar_sync.py) ---
+GOLD_SYMBOLS = {"XAUUSD", "GC=F", "XAU"}     # Exness gold CFD; Mon-Fri
+BTC_SYMBOLS = {"BTCUSD", "BTC-USD"}          # Exness bitcoin CFD; 24/7
+YAHOO_OF = {"XAUUSD": "GC=F", "BTCUSD": "BTC-USD"}
+
+
+def asset_class(symbol):
+    s = str(symbol or "").strip().upper()
+    if s in GOLD_SYMBOLS:
+        return "gold"
+    if s in BTC_SYMBOLS:
+        return "btc"
+    return "stock"
+
+
+def yahoo_symbol(symbol):
+    """The symbol Yahoo uses: GC=F for gold, BTC-USD for bitcoin, BRK-B for BRK.B."""
+    s = str(symbol or "").strip().upper()
+    return YAHOO_OF.get(s, s.replace(".", "-"))
+
+
+def trading_day_for(d, cls):
+    """(is_trading_day, reason) for an asset class. Stocks: the NYSE calendar."""
+    if cls == "btc":
+        return True, ""
+    if cls == "gold":
+        return (True, "") if d.weekday() < 5 else (False, "weekend")
+    return trading_day(d)
+# --- end asset calendar ---
 
 
 def cik_map(fetcher, state):
@@ -393,6 +420,8 @@ def collect(fetcher, watch, state, sec=True, forms=("8-K",), count=10, errors=No
             errors.append("SEC ticker list: %s" % exc)
             ciks = {}
         for t in sorted(watch):
+            if asset_class(t) != "stock":
+                continue                 # gold and bitcoin have no SEC filings
             cik = ciks.get(t)
             if not cik:
                 if ciks:

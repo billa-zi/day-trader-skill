@@ -85,6 +85,35 @@ TYPES = {"market", "limit", "stop", "stop_limit", "trailing_stop"}
 TIFS = {"day", "gtc", "opg", "cls", "ioc", "fok"}
 OCC = re.compile(r"^[A-Z]{1,6}\d{6}[CP]\d{8}$")
 TICKER = re.compile(r"^[A-Z]{1,5}([.\-][A-Z]{1,2})?$")
+# --- asset calendar (keep in sync across trader-*/ scripts; tests/test_calendar_sync.py) ---
+GOLD_SYMBOLS = {"XAUUSD", "GC=F", "XAU"}     # Exness gold CFD; Mon-Fri
+BTC_SYMBOLS = {"BTCUSD", "BTC-USD"}          # Exness bitcoin CFD; 24/7
+YAHOO_OF = {"XAUUSD": "GC=F", "BTCUSD": "BTC-USD"}
+
+
+def asset_class(symbol):
+    s = str(symbol or "").strip().upper()
+    if s in GOLD_SYMBOLS:
+        return "gold"
+    if s in BTC_SYMBOLS:
+        return "btc"
+    return "stock"
+
+
+def yahoo_symbol(symbol):
+    """The symbol Yahoo uses: GC=F for gold, BTC-USD for bitcoin, BRK-B for BRK.B."""
+    s = str(symbol or "").strip().upper()
+    return YAHOO_OF.get(s, s.replace(".", "-"))
+
+
+def trading_day_for(d, cls):
+    """(is_trading_day, reason) for an asset class. Stocks: the NYSE calendar."""
+    if cls == "btc":
+        return True, ""
+    if cls == "gold":
+        return (True, "") if d.weekday() < 5 else (False, "weekend")
+    return trading_day(d)
+# --- end asset calendar ---
 HHMM = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 CENT = 0.005
 FRESH_MINUTES = 15
@@ -210,14 +239,27 @@ def _shift(t, hours):
     return dt.time()
 
 
-def window_check(now_et, c):
-    """Reasons an entry cannot be placed now (New York time). Empty when the window is off."""
+def window_check(now_et, c, cls="stock"):
+    """Reasons an entry cannot be placed now (New York time). Empty when the window is off.
+    Stocks follow the NYSE session; gold is Mon-Fri and bitcoin is 24/7 (no close)."""
     before = hhmm(c.get("no_entries_before"), "no_entries_before")
     after = hhmm(c.get("no_entries_after"), "no_entries_after")
     if before is None and after is None:
         return [], []
     warns = []
     d, t = now_et.date(), now_et.time().replace(second=0, microsecond=0)
+    if cls != "stock":
+        ok, why = trading_day_for(d, cls)
+        stamp = now_et.strftime("%a %Y-%m-%d %H:%M")
+        if not ok:
+            return ["window: %s is closed today (%s, %s New York)" % (cls, why, stamp)], warns
+        if before is not None and t < before:
+            return ["window: no new entries before %s New York (it is %s)" % (before.strftime("%H:%M"),
+                                                                              t.strftime("%H:%M"))], warns
+        if after is not None and t > after:
+            return ["window: no new entries after %s New York (it is %s)" % (after.strftime("%H:%M"),
+                                                                             t.strftime("%H:%M"))], warns
+        return [], warns
     if d.year not in CALENDAR_YEARS:
         warns.append("the holiday list covers %s only: check nyse.com for %s"
                      % (" and ".join(map(str, CALENDAR_YEARS)), d.isoformat()))
@@ -364,7 +406,8 @@ def day_trades(state, today):
         if d == today and rec.get("status") == "placed" and rec_is_entry(rec):
             sides[key].add("pending")
     hits = sorted("%s %s" % k for k, s in sides.items()
-                  if ("buy" in s and "sell" in s) or (k[0] == today and "pending" in s))
+                  if asset_class(k[1]) == "stock"
+                  and (("buy" in s and "sell" in s) or (k[0] == today and "pending" in s)))
     return len(hits), hits
 
 
@@ -463,7 +506,8 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
         if bracket:
             if notional is not None:
                 reasons.append("format: a bracket order needs a whole-share qty, not a notional amount")
-            elif _f(qty) is not None and abs(_f(qty) - round(_f(qty))) > 1e-9:
+            elif (_f(qty) is not None and abs(_f(qty) - round(_f(qty))) > 1e-9
+                  and asset_class(sym) == "stock"):
                 reasons.append("format: a bracket order takes whole shares only, got qty %r" % qty)
             if tif not in ("day", "gtc"):
                 reasons.append("format: a bracket order needs time_in_force day or gtc, got %r" % tif)
@@ -481,9 +525,12 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                                "(\"allow_options\": false)" % sym)
             else:
                 warns.append("option order: options can lose 100%% of what you pay")
+        elif sym and asset_class(sym) != "stock":
+            warns.append("%s is an Exness CFD: leverage and overnight charges apply, and qty is in units "
+                         "of the instrument (check the contract size)" % sym)
         elif sym and ("/" in sym or not TICKER.match(sym)):
             reasons.append("asset: %s does not look like a US stock or ETF ticker; "
-                           "this pack trades stocks and ETFs only" % sym)
+                           "this pack trades stocks, ETFs, XAUUSD and BTCUSD only" % sym)
 
         # the reference price: what one share costs to get in
         plan_entry = _f(plan.get("entry"))
@@ -634,7 +681,7 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
             if cap_t and len(entries_today) + batch_entries >= cap_t:
                 later.append("trades: %d entries placed today plus %d passed earlier in this batch, your limit "
                              "is %d a day" % (len(entries_today), batch_entries, cap_t))
-            later.extend(win_reasons)
+            later.extend(window_check(now_et, c, asset_class(sym))[0])
             if c.get("pdt_guard") and pdt_n >= 3:
                 later.append("pdt: %d day trades in the last 5 business days (%s); a 4th trips the "
                              "pattern-day-trader rule your broker applies (\"pdt_guard\": true)"

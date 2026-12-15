@@ -467,6 +467,37 @@ def ticker_ciks(fetcher):
     return out
 
 
+# --- asset calendar (keep in sync across trader-*/ scripts; tests/test_calendar_sync.py) ---
+GOLD_SYMBOLS = {"XAUUSD", "GC=F", "XAU"}     # Exness gold CFD; Mon-Fri
+BTC_SYMBOLS = {"BTCUSD", "BTC-USD"}          # Exness bitcoin CFD; 24/7
+YAHOO_OF = {"XAUUSD": "GC=F", "BTCUSD": "BTC-USD"}
+
+
+def asset_class(symbol):
+    s = str(symbol or "").strip().upper()
+    if s in GOLD_SYMBOLS:
+        return "gold"
+    if s in BTC_SYMBOLS:
+        return "btc"
+    return "stock"
+
+
+def yahoo_symbol(symbol):
+    """The symbol Yahoo uses: GC=F for gold, BTC-USD for bitcoin, BRK-B for BRK.B."""
+    s = str(symbol or "").strip().upper()
+    return YAHOO_OF.get(s, s.replace(".", "-"))
+
+
+def trading_day_for(d, cls):
+    """(is_trading_day, reason) for an asset class. Stocks: the NYSE calendar."""
+    if cls == "btc":
+        return True, ""
+    if cls == "gold":
+        return (True, "") if d.weekday() < 5 else (False, "weekend")
+    return trading_day(d)
+# --- end asset calendar ---
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("tickers", nargs="*", help="tickers, e.g. AAPL KO")
@@ -496,6 +527,12 @@ def main(argv=None):
     wanted = args.tickers or [args.cik]
     for t in wanted:
         tick = t.upper()
+        if not args.cik and asset_class(tick) != "stock":
+            print("facts: %s is %s, not a company, so it has no SEC filings. The analyst covers "
+                  "stocks only." % (tick, "gold" if asset_class(tick) == "gold" else "bitcoin"),
+                  file=sys.stderr)
+            failed += 1
+            continue
         if args.cik:
             cik, name = str(args.cik).zfill(10), None
         else:

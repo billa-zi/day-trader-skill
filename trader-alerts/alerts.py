@@ -145,6 +145,37 @@ def parse_now(text):
     return (dt - dt.utcoffset()).replace(tzinfo=None)
 
 
+# --- asset calendar (keep in sync across trader-*/ scripts; tests/test_calendar_sync.py) ---
+GOLD_SYMBOLS = {"XAUUSD", "GC=F", "XAU"}     # Exness gold CFD; Mon-Fri
+BTC_SYMBOLS = {"BTCUSD", "BTC-USD"}          # Exness bitcoin CFD; 24/7
+YAHOO_OF = {"XAUUSD": "GC=F", "BTCUSD": "BTC-USD"}
+
+
+def asset_class(symbol):
+    s = str(symbol or "").strip().upper()
+    if s in GOLD_SYMBOLS:
+        return "gold"
+    if s in BTC_SYMBOLS:
+        return "btc"
+    return "stock"
+
+
+def yahoo_symbol(symbol):
+    """The symbol Yahoo uses: GC=F for gold, BTC-USD for bitcoin, BRK-B for BRK.B."""
+    s = str(symbol or "").strip().upper()
+    return YAHOO_OF.get(s, s.replace(".", "-"))
+
+
+def trading_day_for(d, cls):
+    """(is_trading_day, reason) for an asset class. Stocks: the NYSE calendar."""
+    if cls == "btc":
+        return True, ""
+    if cls == "gold":
+        return (True, "") if d.weekday() < 5 else (False, "weekend")
+    return trading_day(d)
+# --- end asset calendar ---
+
+
 def trading_day(d):
     """(is_trading_day, reason). Weekends and the NYSE holiday list."""
     if d.weekday() >= 5:
@@ -198,7 +229,7 @@ def stooq_url(sym):
 
 
 def yahoo_url(sym, host=YAHOO_HOSTS[0]):
-    return "https://%s/v8/finance/chart/%s?range=1d&interval=1d" % (host, sym.upper().replace(".", "-"))
+    return "https://%s/v8/finance/chart/%s?range=1d&interval=1d" % (host, yahoo_symbol(sym).replace(".", "-"))
 
 
 def parse_stooq(text, sym):
@@ -321,8 +352,9 @@ def get_quotes(symbols, source="yahoo", offline=None, pause=PAUSE):
             else:
                 if i and pause:
                     _sleep(pause)
-                text = fetch(stooq_url(sym)) if source == "stooq" else fetch_yahoo(sym)
-            quotes[sym] = parse_stooq(text, sym) if source == "stooq" else parse_yahoo(text, sym)
+                stock = asset_class(sym) == "stock"
+                text = fetch(stooq_url(sym)) if source == "stooq" and stock else fetch_yahoo(sym)
+            quotes[sym] = parse_stooq(text, sym) if source == "stooq" and stock else parse_yahoo(text, sym)
         except AlertError as e:
             errors.append(str(e))
     return quotes, errors
@@ -427,6 +459,17 @@ def ring_time(rule, status):
     return at
 
 
+def class_status(cls, now_utc, status):
+    """The session for a gold (Mon-Fri, all day) or bitcoin (24/7) rule."""
+    local = to_eastern(now_utc)
+    ok, reason = trading_day_for(local.date(), cls)
+    st = dict(status, open=ok, early_close=None,
+              reason=reason or ("trades 24/7" if cls == "btc" else "trades Mon-Fri"))
+    if ok:
+        st.update(opens="00:00", closes="23:59")
+    return st
+
+
 def evaluate(rules, quotes, status, state, now_utc):
     """Pure function. Returns (rings, new_state). Each ring: {id, symbol, message}."""
     state = json.loads(json.dumps(state or {}))
@@ -449,13 +492,18 @@ def evaluate(rules, quotes, status, state, now_utc):
                 rung[rid] = stamp
             continue
         if typ == "time":
-            at = ring_time(r, status)
-            if status.get("opens") and local.time() >= at and not _rang_today(rung.get(rid), today):
+            cls = asset_class(r.get("symbol"))
+            st = status if cls == "stock" else class_status(cls, now_utc, status)
+            at = ring_time(r, st)
+            if st.get("opens") and local.time() >= at and not _rang_today(rung.get(rid), today):
                 label = r.get("label") or "time alert"
                 msg = "%s%s: it is %s New York (set for %s)" % (label[:1].upper(), label[1:],
                                                                  local.strftime("%H:%M"), at.strftime("%H:%M"))
-                msg += (", the market closes at %s." % status["closes"]) if status["open"] else \
-                    ", the market has closed."
+                if cls == "stock":
+                    msg += (", the market closes at %s." % st["closes"]) if st["open"] else \
+                        ", the market has closed."
+                else:
+                    msg += " %s trades %s." % (str(r.get("symbol")).upper(), "24/7" if cls == "btc" else "Mon-Fri")
                 sym = str(r.get("symbol") or "").upper()
                 if sym:
                     msg += (" If %s is still open, close it: trader-broker flatten --symbol %s builds the sell "
@@ -515,8 +563,9 @@ def rules_from_plan(plan, cfg_flat_by=None):
     flat = plan.get("flat_by") or cfg_flat_by or "15:55"
     if _hhmm(flat) is None:
         raise AlertError("the plan's flat_by %r is not a time like 15:55" % flat)
-    out.append({"id": "%s-flat-by" % sym.lower(), "symbol": sym, "type": "time", "at": flat,
-                "label": "flat by close", "before_close": True})
+    if asset_class(sym) == "stock":
+        out.append({"id": "%s-flat-by" % sym.lower(), "symbol": sym, "type": "time", "at": flat,
+                    "label": "flat by close", "before_close": True})
     if plan.get("date"):
         for r in out:
             r["date"] = str(plan["date"])

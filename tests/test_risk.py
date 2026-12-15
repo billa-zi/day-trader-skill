@@ -392,7 +392,7 @@ class V1Checks(unittest.TestCase):
 
     def test_crypto_and_junk_symbols(self):
         crypto = {"symbol": "BTC/USD", "side": "buy", "notional": "50", "type": "market", "time_in_force": "day"}
-        self.assertIn("stocks and ETFs only", " ".join(self.one(crypto)["reasons"]))
+        self.assertIn("stocks, ETFs, XAUUSD and BTCUSD only", " ".join(self.one(crypto)["reasons"]))
 
     def test_format_rules(self):
         both = dict(buy("KO", 100), qty="1")
