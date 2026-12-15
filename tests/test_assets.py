@@ -1,6 +1,7 @@
 """Gold (XAUUSD, Mon-Fri) and bitcoin (BTCUSD, 24/7) in the risk check."""
 
 import datetime
+import json
 import unittest
 
 from _load import load
@@ -304,12 +305,14 @@ class ScannerAndTimeMachineForGoldAndBtc(unittest.TestCase):
         self.assertEqual(scan.to_yahoo("BTCUSDm"), "BTC-USD")
         self.assertEqual(scan.to_yahoo("brk.b"), "BRK-B")
 
-    def test_time_machine_refuses_gold_and_bitcoin_clearly(self):
-        for sym in ("XAUUSDm", "BTCUSDm"):
-            with self.assertRaises(tm.TMError) as ctx:
-                tm.normalize_plan({"symbol": sym, "side": "buy", "date": "2026-10-21", "entry": 1,
-                                   "stop": 0.5, "target": 2, "entry_time": "10:15"})
-            self.assertIn("not built yet", str(ctx.exception))
+    def test_time_machine_sets_the_session_per_asset_class(self):
+        tm.normalize_plan({"symbol": "BTCUSDm", "side": "buy", "date": "2026-10-21", "entry": 60000,
+                           "stop": 59500, "target": 60500, "entry_time": "12:35 AM"})
+        self.assertEqual((tm.OPEN_MIN, tm.CLOSE_MIN, tm.SESSION_BARS), (0, 1440, 288))
+        tm.normalize_plan({"symbol": "TSLA", "side": "buy", "date": "2026-10-19", "entry": 364.18,
+                           "stop": 358.32, "target": 370.04, "entry_time": "10:15 AM"})
+        self.assertEqual((tm.OPEN_MIN, tm.CLOSE_MIN, tm.SESSION_BARS), (570, 960, 78))
+
 
 
 class ScannerOrbForGoldAndBtc(unittest.TestCase):
@@ -347,3 +350,49 @@ class ScannerOrbForGoldAndBtc(unittest.TestCase):
                                       datetime.date(2026, 10, 21), "stock")
         self.assertEqual(cutoff.strftime("%H:%M"), "10:15")
         self.assertEqual(scan.slot(day, 0).strftime("%H:%M"), "09:30")
+
+
+
+class TimeMachineForBitcoin(unittest.TestCase):
+    """A synthetic 24-hour market: full days of 288 five-minute bars, New York midnight to midnight."""
+
+    def chart(self, days, plan_day_bars):
+        import random
+        rnd = random.Random(7)
+        stamps, o, h, l, c, v = [], [], [], [], [], []
+        price = 60000.0
+        start = datetime.datetime(2026, 9, 1, 4, 0)          # 00:00 New York (EDT) = 04:00 UTC
+        total = days * 288 + plan_day_bars
+        for k in range(total):
+            when = start + datetime.timedelta(minutes=5 * k)
+            step = rnd.gauss(0, 20)
+            op = price
+            price = max(1000.0, price + step)
+            stamps.append(int((when - datetime.datetime(1970, 1, 1)).total_seconds()))
+            o.append(round(op, 2))
+            h.append(round(max(op, price) + 5, 2))
+            l.append(round(min(op, price) - 5, 2))
+            c.append(round(price, 2))
+            v.append(100)
+        result = {"meta": {"symbol": "BTC-USD"}, "timestamp": stamps,
+                  "indicators": {"quote": [{"open": o, "high": h, "low": l, "close": c, "volume": v}]}}
+        return json.dumps({"chart": {"result": [result], "error": None}}), c, h, l
+
+    def test_a_bitcoin_replay_uses_full_days_and_gives_odds(self):
+        # 25 full past days, then the plan day up to 00:40 New York (08 slots + the entry bar)
+        text, c, h, l = self.chart(days=25, plan_day_bars=9)
+        raw = {"symbol": "BTCUSDm", "side": "buy", "date": "2026-09-26", "entry": c[-2],
+               "stop": round(c[-2] - 400, 2), "target": round(c[-2] + 400, 2), "entry_time": "12:35 AM",
+               "opening_range": {"high": h[-3], "low": l[-3], "minutes": 15}, "risk_per_share": 400.0,
+               "reward_risk": 1.0, "setup": "orb", "stop_rule": "pct", "target_r": 1.0}
+        plan = tm.normalize_plan(raw)
+        now = datetime.datetime(2026, 9, 26, 4, 40)           # 00:40 New York on the plan day
+        doc = tm.time_machine(text, plan, now, replays=200, seed=19)
+        self.assertGreaterEqual(doc["mc"]["pool_sessions"], 20)
+        self.assertEqual(doc["data"]["short_sessions_left_out"], [])
+
+
+class TimeMachineClock(unittest.TestCase):
+    def test_the_end_of_a_24_hour_day_reads_midnight(self):
+        self.assertEqual(tm.clock12(24 * 60), "midnight")
+        self.assertEqual(tm.clock12(9 * 60 + 30), "9:30 AM")

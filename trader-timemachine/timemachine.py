@@ -86,6 +86,17 @@ INTERVAL = 300       # 5-minute bars, in seconds
 SESSION_BARS = 78    # 9:30 to 16:00 in 5-minute bars
 OPEN_MIN = 9 * 60 + 30
 CLOSE_MIN = 16 * 60
+CUR_CLASS = "stock"
+# Each asset class's day, in New York minutes, and its full-session bar count. Gold's Friday
+# closes at 16:58, so its Friday has 199 bars and is left out of the pool as a short session.
+SESSIONS = {"stock": (9 * 60 + 30, 16 * 60, 78), "btc": (0, 24 * 60, 288), "gold": (0, 17 * 60, 204)}
+
+
+def set_session(cls):
+    """Use the given asset class's day for the replay (stock is the default)."""
+    global SESSION_BARS, OPEN_MIN, CLOSE_MIN, CUR_CLASS
+    OPEN_MIN, CLOSE_MIN, SESSION_BARS = SESSIONS[cls]
+    CUR_CLASS = cls
 MIN_SESSIONS = 20
 SAMPLE_PATHS = 160
 BAND_PATHS = 2000
@@ -253,6 +264,8 @@ def parse_clock(text, what):
 
 
 def clock12(minutes):
+    if minutes == 24 * 60:
+        return "midnight"          # the end of a 24-hour day (bitcoin)
     h, m = divmod(minutes, 60)
     return "%d:%02d %s" % (h % 12 or 12, m, "AM" if h < 12 else "PM")
 
@@ -265,7 +278,7 @@ def clock24(minutes):
 
 def chart_url(sym, host="query2"):
     return "https://%s.finance.yahoo.com/v8/finance/chart/%s?range=60d&interval=5m" % (
-        host, urllib.parse.quote(sym.upper().replace(".", "-")))
+        host, urllib.parse.quote(yahoo_symbol(sym)))
 
 
 def _sleep(seconds):
@@ -611,10 +624,7 @@ def normalize_plan(raw, src="flags"):
     sym = str(raw.get("symbol") or "").strip().upper()
     if not re.match(r"^[A-Z][A-Z0-9.\-]{0,9}$", sym):
         raise TMError("the plan needs a ticker symbol, got %r" % raw.get("symbol"))
-    if asset_class(sym) != "stock":
-        raise TMError("the time machine replays NYSE stock sessions (78 five-minute bars, 9:30 to 4:00). "
-                      "%s is %s, and its replay is not built yet: use trader-entry watch or trader-risk "
-                      "for it instead." % (sym, "gold" if asset_class(sym) == "gold" else "bitcoin"))
+    set_session(asset_class(sym))
     side = str(raw.get("side") or "buy").lower()
     if side not in ("buy", "sell"):
         raise TMError("side must be buy or sell, got %r" % raw.get("side"))
@@ -765,10 +775,11 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
     if not 0 <= window <= 10:
         raise TMError("--window must be between 0 and 10 bars")
     sym = plan["symbol"]
+    set_session(asset_class(sym))
     result = chart_result(text, sym)
     meta, bars, dropped = parse_bars(result, now_utc)
     msym = str(meta.get("symbol") or "").upper()
-    if msym and msym != sym.replace(".", "-"):
+    if msym and msym != yahoo_symbol(sym):
         raise TMError("the data is for %s but the plan is for %s" % (msym, sym))
     gran = meta.get("dataGranularity")
     if gran and gran != "5m":
@@ -776,7 +787,7 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
     if not bars:
         raise TMError("no complete 5-minute bars for %s in the data" % sym)
     k = plan["entry_bar"]
-    early = plan["date"] in NYSE_EARLY_CLOSE
+    early = CUR_CLASS == "stock" and plan["date"] in NYSE_EARLY_CLOSE
     end_min = EARLY_MIN if early else CLOSE_MIN
     until_min = end_min if until is None else parse_clock(until, "--until")
     if (until_min - OPEN_MIN) % 5 or until_min > end_min:
