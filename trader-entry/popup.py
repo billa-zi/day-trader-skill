@@ -13,7 +13,7 @@ Layout, top to bottom:
   BITCOIN  live bid / ask, 1-hour change, buy zone
   CURRENT ENTRIES  one row per symbol (gold, then bitcoin) from trader/entries.json:
            status, entry, stop, 1R and 2R targets, live R, and the time machine's
-           target-first % for each target, stop-first % and neither %, rerun every minute
+           target-first % for each target, stop-first % and neither %, rerun non-stop (about every 6 s)
   last setup from trader/live_signals.jsonl
 
 trader/entries.json, one entry per symbol (edit it when you take or plan a trade):
@@ -22,7 +22,7 @@ trader/entries.json, one entry per symbol (edit it when you take or plan a trade
   status "open" = you are in it: popups at the stop, each target, 5 minutes before flat-by and at it.
   status "watch" = a planned entry not taken: odds only, no popups.
 
-The time machine replays the rest of the session (to flat_by) 5,000 times from the symbol's own
+The time machine replays the rest of the session (to flat_by) 10,000 times from the symbol's own
 5-minute bars, starting from the live price for an open trade and from the entry for a watched one.
 It needs MT5 open; it re-exports the candles before each run. Closing Claude Code does not stop it.
 """
@@ -34,6 +34,7 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 import tkinter as tk
 from tkinter import messagebox
 import winsound
@@ -46,7 +47,7 @@ TM = os.path.join(os.path.expanduser("~"), ".claude", "skills", "trader-timemach
 UTC = dt.timezone.utc
 REFRESH_MS = 250        # prices: every tick, 4 times a second
 FILES_EVERY = 5         # seconds between reads of the trader/*.json files and the 1-hour stats
-TM_EVERY = 60           # seconds between time machine runs
+TM_EVERY = 0            # seconds between time machine runs: 0 = non-stop, about every 6 s
 NOWIN = 0x08000000      # CREATE_NO_WINDOW: no console flashes from the subprocesses
 DXY = "DXYm"
 
@@ -109,7 +110,7 @@ def run_time_machine(sym, entry, stop, target, entry_time, until):
     """One time machine run. Returns (p_target, p_stop, p_neither), or the error text."""
     cmd = [sys.executable, TM, "run", "--symbol", sym, "--entry", "%.2f" % entry, "--stop", "%.2f" % stop,
            "--target", "%.2f" % target, "--entry-time", entry_time, "--setup", "level", "--until", until,
-           "--replays", "5000", "--json"]
+           "--replays", "10000", "--json"]
     out = None
     try:
         out = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=90, creationflags=NOWIN)
@@ -165,7 +166,7 @@ class App:
             self.cells[key] = row
 
         self.tm_note = tk.Label(root, font=(F, 9), fg=MUTED, bg=BG, anchor="w", justify="left", wraplength=800,
-                                text="Odds: 5,000 replays to flat-by, from the live price (open) or the entry "
+                                text="Odds: 10,000 replays to flat-by, from the live price (open) or the entry "
                                      "(watch). 'stop first' and 'neither' are for the 2R target.")
         self.tm_note.pack(fill="x", padx=14, pady=(6, 0))
         self.signal = tk.Label(root, font=(F, 10), fg=GREEN, bg=BG, anchor="w", justify="left", wraplength=800)
@@ -362,21 +363,26 @@ class App:
     # --- time machine (background thread, so the prices never freeze) --------------------------
     def tm_worker(self):
         try:
-            subprocess.run([sys.executable, os.path.join(ROOT, "mt5", "export_candles.py")], cwd=ROOT,
-                           capture_output=True, timeout=120, creationflags=NOWIN)
+            bar = mt5.copy_rates_from_pos("XAUUSDm", mt5.TIMEFRAME_M5, 1, 1)
+            bar_t = int(bar[0]["time"]) if bar is not None and len(bar) else None
+            if bar_t != getattr(self, "exported_bar", None):   # re-export only when a new bar has closed
+                subprocess.run([sys.executable, os.path.join(ROOT, "mt5", "export_candles.py")], cwd=ROOT,
+                               capture_output=True, timeout=120, creationflags=NOWIN)
+                self.exported_bar = bar_t
+            jobs, results = [], {}
             for sym, e in ordered(self.entries):
                 key = sym.upper()
-                res = {}
+                res = results.setdefault(key, {})
                 rates = mt5.copy_rates_from_pos(sym, mt5.TIMEFRAME_M5, 1, 1)   # the last CLOSED bar
                 if rates is None or not len(rates):
-                    self.tm[key] = {"t1": "no bars"}
+                    res["t1"] = "no bars"
                     continue
                 closes = dt.datetime.fromtimestamp(int(rates[0]["time"]) + 300, UTC)
                 entry_time = ny(closes).strftime("%I:%M %p").lstrip("0")
                 until = e.get("flat_by", "15:55")
                 hh, mm = map(int, until.split(":"))
                 if ny(closes).hour * 60 + ny(closes).minute >= hh * 60 + mm:
-                    self.tm[key] = {"t1": "session", "t2": "over"}
+                    res.update(t1="session", t2="over")
                     continue
                 stop = float(e["stop"])
                 start = float(e["entry"])
@@ -391,15 +397,20 @@ class App:
                     if start >= t:
                         res[slot] = "hit"
                         continue
-                    out = run_time_machine(sym, start, stop, t, entry_time, until)
-                    if isinstance(out, str):
-                        res[slot], res["err"] = "err", out
-                        continue
-                    res[slot] = "%.0f%%" % (out[0] * 100)
-                    res["stop"], res["neither"] = "%.0f%%" % (out[1] * 100), "%.0f%%" % (out[2] * 100)
-                self.tm[key] = res
+                    jobs.append((key, slot, (sym, start, stop, t, entry_time, until)))
+            # every run at once: one process each, so a full refresh takes about as long as one run
+            with ThreadPoolExecutor(max_workers=max(1, len(jobs))) as pool:
+                outs = list(pool.map(lambda j: run_time_machine(*j[2]), jobs))
+            for (key, slot, _), out in sorted(zip(jobs, outs), key=lambda x: x[0][1]):   # t1 before t2
+                res = results[key]
+                if isinstance(out, str):
+                    res[slot], res["err"] = "err", out
+                    continue
+                res[slot] = "%.0f%%" % (out[0] * 100)
+                res["stop"], res["neither"] = "%.0f%%" % (out[1] * 100), "%.0f%%" % (out[2] * 100)
+            self.tm.update(results)
             errs = ["%s: %s" % (NAMES.get(k, k), v["err"]) for k, v in self.tm.items() if "err" in v]
-            stamp = "time machine updated %s New York" % ny(dt.datetime.now(UTC)).strftime("%I:%M %p")
+            stamp = "time machine (non-stop) updated %s New York" % ny(dt.datetime.now(UTC)).strftime("%I:%M:%S %p")
             self.root.after(0, lambda: self.tm_stamp.config(text=stamp + ("  |  " + "; ".join(errs) if errs else "")))
         finally:
             self.tm_at = time.time()
