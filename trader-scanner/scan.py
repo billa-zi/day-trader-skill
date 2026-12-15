@@ -655,15 +655,19 @@ def scan_daily(data, symbols, now_utc, min_price, min_volume):
 
 # ---------------------------------------------------------------- opening-range breakout
 
-def slot(day, k):
-    return datetime.datetime.combine(day, OPEN) + datetime.timedelta(minutes=BAR_MIN * k)
+def slot(day, k, cls="stock"):
+    """The k-th five-minute slot of the day: from the NYSE open, or the asset's own open."""
+    s = session_of(day, cls) if cls != "stock" else None
+    base = s[0] if s else OPEN
+    return datetime.datetime.combine(day, base) + datetime.timedelta(minutes=BAR_MIN * k)
 
 
-def session_bars(series, day, cutoff):
+def session_bars(series, day, cutoff, cls="stock"):
     """5-minute bars of `day` that are complete at `cutoff` (naive New York time),
     on the grid, with a close. Sorted, one per slot."""
-    s = session(day)
+    s = session_of(day, cls)
     close_t = s[1] if s else CLOSE
+    open_t = s[0] if s else OPEN
     out = {}
     hs, ls = series.get("h"), series.get("l")
     for i, ts in enumerate(series["t"]):
@@ -673,7 +677,7 @@ def session_bars(series, day, cutoff):
         et = ts_to_eastern(ts)
         if et.date() != day or et.second or et.minute % BAR_MIN:
             continue  # another day, or the live tick off the grid
-        if et.time() < OPEN or et.time() >= close_t:
+        if et.time() < open_t or et.time() >= close_t:
             continue  # pre-market, after hours, the 4:00 PM closing print
         if et + datetime.timedelta(minutes=BAR_MIN) > cutoff:
             continue  # still in progress at the cutoff
@@ -685,16 +689,16 @@ def session_bars(series, day, cutoff):
     return [out[k] for k in sorted(out)]
 
 
-def usable(bars, day, cutoff, n_range):
-    """Every slot from 9:30 to the cutoff is there, and at least the range."""
-    want = int((cutoff - slot(day, 0)).total_seconds() // (BAR_MIN * 60))
-    s = session(day)
+def usable(bars, day, cutoff, n_range, cls="stock"):
+    """Every slot from the open to the cutoff is there, and at least the range."""
+    want = int((cutoff - slot(day, 0, cls)).total_seconds() // (BAR_MIN * 60))
+    s = session_of(day, cls)
     if s:
         want = min(want, int((datetime.datetime.combine(day, s[1]) - slot(day, 0)).total_seconds()
                              // (BAR_MIN * 60)))
     if want < n_range or len(bars) != want:
         return False
-    return all(b["start"] == slot(day, k) for k, b in enumerate(bars))
+    return all(b["start"] == slot(day, k, cls) for k, b in enumerate(bars))
 
 
 def orb_candidate(bars, n_range):
@@ -722,18 +726,18 @@ def orb_hit(bars, n_range):
     return None
 
 
-def orb_window(now_utc, at, or_minutes, until, explicit_day=None):
+def orb_window(now_utc, at, or_minutes, until, explicit_day=None, cls="stock"):
     """-> (day, cutoff naive ET) or raise ScanError with the plain message."""
     now = to_eastern(now_utc)
     day = explicit_day or now.date()
     if or_minutes < BAR_MIN or or_minutes % BAR_MIN or or_minutes > 120:
         raise ScanError("--or-minutes wants a multiple of 5 from 5 to 120 (15 is the classic)")
-    ok, why = trading_day(day)
+    ok, why = trading_day_for(day, cls)
     if not ok:
         raise ScanError("No session on %s (%s): the market is closed. Run orb on a trading day "
                         "after the opening range, or replay a past day with --offline." % (day_label(day), why))
-    s = session(day)
-    range_end = slot(day, or_minutes // BAR_MIN)
+    s = session_of(day, cls)
+    range_end = slot(day, or_minutes // BAR_MIN, cls)
     first_close = range_end + datetime.timedelta(minutes=BAR_MIN)
     close_dt = datetime.datetime.combine(day, s[1])
     if at is not None:
@@ -749,9 +753,10 @@ def orb_window(now_utc, at, or_minutes, until, explicit_day=None):
             raise ScanError("The market closed at %s ET on %s. Replay the session with --at 10:15."
                             % (clock_label(close_dt), day_label(day)))
     if cutoff < first_close:
-        raise ScanError("It is %s ET: the %d-minute opening range runs 9:30 to %s and the first bar after it "
+        raise ScanError("It is %s ET: the %d-minute opening range runs %s to %s and the first bar after it "
                         "closes at %s. Run orb again after %s."
-                        % (clock_label(cutoff), or_minutes, clock_label(range_end), clock_label(first_close),
+                        % (clock_label(cutoff), or_minutes, clock_label(s[0]), clock_label(range_end),
+                           clock_label(first_close),
                            clock_label(first_close)))
     if until is not None and cutoff.time() > until:
         raise ScanError("It is %s ET, after %s, your last time for new entries (no_entries_after): an "
@@ -762,7 +767,7 @@ def orb_window(now_utc, at, or_minutes, until, explicit_day=None):
 
 
 def scan_orb(stage1, symbols, day, cutoff, or_minutes, min_price=0.0, min_volume=0, confirm=None,
-             max_confirm=None):
+             max_confirm=None, cls="stock"):
     """stage1 = {SYM: series} with closes (spark or v8). confirm(sym) -> series with highs/lows
     (None = use the stage-1 series). With confirm and max_confirm, only the max_confirm most
     traded candidates (price x volume so far) are confirmed; the rest are counted as unconfirmed.
@@ -776,8 +781,8 @@ def scan_orb(stage1, symbols, day, cutoff, or_minutes, min_price=0.0, min_volume
         if not s:
             continue
         counts["fetched"] += 1
-        bars = session_bars(s, day, cutoff)
-        if not usable(bars, day, cutoff, n_range):
+        bars = session_bars(s, day, cutoff, cls)
+        if not usable(bars, day, cutoff, n_range, cls):
             counts["unusable"] += 1
             continue
         vol = sum(b["v"] for b in bars) if s.get("v") else (s.get("meta") or {}).get("regularMarketVolume") or 0
@@ -800,8 +805,8 @@ def scan_orb(stage1, symbols, day, cutoff, or_minutes, min_price=0.0, min_volume
             except ScanError as e:
                 failed[sym] = str(e)
                 continue
-            full = session_bars(s2, day, cutoff)
-            if not usable(full, day, cutoff, n_range):
+            full = session_bars(s2, day, cutoff, cls)
+            if not usable(full, day, cutoff, n_range, cls):
                 failed[sym] = "the v8 chart has a missing bar"
                 continue
         counts["confirmed"] += 1
@@ -1035,14 +1040,20 @@ def cmd_orb(a):
                 explicit_day = max(days)
                 if at is None:
                     raise ScanError("offline replay: give --at HH:MM or --now \"YYYY-MM-DD HH:MM\"")
-    day, cutoff = orb_window(now, at, a.or_minutes, until, explicit_day)
+    cls = "stock"
+    if getattr(a, "symbols", None):
+        kinds = {asset_class(x) for x in a.symbols.split(",") if x.strip()}
+        if len(kinds) > 1:
+            raise ScanError("orb scans one asset class per run: stocks, or gold, or bitcoin, not a mix")
+        cls = kinds.pop() if kinds else "stock"
+    day, cutoff = orb_window(now, at, a.or_minutes, until, explicit_day, cls)
     symbols = read_symbols(a, offline_syms)
-    skipped = [s for s in symbols if asset_class(s) != "stock"]
-    if skipped:
-        print("orb: skipping %s: the opening-range scan covers stocks and ETFs. Gold and bitcoin: use "
-              "`daily` for their daily setups, or trader-entry watch for their opening range."
-              % ", ".join(skipped), file=sys.stderr)
-        symbols = [s for s in symbols if s not in skipped]
+    if cls == "stock":
+        skipped = [s for s in symbols if asset_class(s) != "stock"]
+        if skipped:
+            print("orb: skipping %s: pass them alone with --symbols to scan gold or bitcoin's opening range."
+                  % ", ".join(skipped), file=sys.stderr)
+            symbols = [s for s in symbols if s not in skipped]
     confirm = None
     if not a.offline:
         today = to_eastern(parse_now(None)).date()
@@ -1062,7 +1073,7 @@ def cmd_orb(a):
                 progress(a, "  stage 2: %d v8 charts so far" % len(done))
             return parse_chart(yahoo_get(chart_path(sym, rng, "%dm" % BAR_MIN)), sym)
     hits, counts, failed2 = scan_orb(data, symbols, day, cutoff, a.or_minutes, a.min_price, a.min_volume, confirm,
-                                     a.max_confirm)
+                                     a.max_confirm, cls)
     failed = dict(failed or {})
     failed.update(failed2)
     nfailed = len([s for s in symbols if s in failed])
@@ -1079,8 +1090,9 @@ def cmd_orb(a):
     if a.json:
         print(json.dumps(dict(doc, counts=counts, seconds=round(time.time() - t0, 1)), indent=2))
         return 0 if hits else 1
-    print("Opening-range breakout scan, %s %s ET: %d-minute range (9:30 to %s), 5-minute bars, Yahoo."
-          % (day_label(day), clock_label(cutoff), a.or_minutes, clock_label(slot(day, a.or_minutes // BAR_MIN))))
+    print("Opening-range breakout scan, %s %s ET: %d-minute range (%s to %s), 5-minute bars, Yahoo."
+          % (day_label(day), clock_label(cutoff), a.or_minutes, clock_label(slot(day, 0, cls)),
+             clock_label(slot(day, a.or_minutes // BAR_MIN, cls))))
     print("Fetched %s of %s charts%s; %s usable%s; %s candidates, %s confirmed with real highs and lows."
           % ("{:,}".format(counts["fetched"]), "{:,}".format(len(symbols)),
              (" (%s failed or had no data)" % "{:,}".format(nfailed)) if nfailed else "",

@@ -310,3 +310,40 @@ class ScannerAndTimeMachineForGoldAndBtc(unittest.TestCase):
                 tm.normalize_plan({"symbol": sym, "side": "buy", "date": "2026-10-21", "entry": 1,
                                    "stop": 0.5, "target": 2, "entry_time": "10:15"})
             self.assertIn("not built yet", str(ctx.exception))
+
+
+class ScannerOrbForGoldAndBtc(unittest.TestCase):
+    DAY = datetime.date(2026, 10, 21)
+
+    def series(self, path):
+        t, c, h, l, v = [], [], [], [], []
+        base = datetime.datetime(2026, 10, 21, 4, 0)          # 00:00 New York, EDT = 04:00 UTC
+        for k, (cl, hi, lo) in enumerate(path):
+            when = base + datetime.timedelta(minutes=5 * k)
+            t.append(int((when - datetime.datetime(1970, 1, 1)).total_seconds()))
+            c.append(cl)
+            h.append(hi)
+            l.append(lo)
+            v.append(1000)
+        return {"t": t, "c": c, "h": h, "l": l, "v": v}
+
+    def test_gold_breakout_from_its_own_opening_range(self):
+        path = [(2650, 2652, 2648), (2651, 2653, 2649), (2650, 2652, 2648),   # 00:00-00:14: range high 2653
+                (2651, 2652, 2649), (2660, 2661, 2655),                        # 00:15, 00:20 (closes 2660)
+                (2662, 2663, 2658), (2664, 2665, 2660)]
+        cutoff = datetime.datetime(2026, 10, 21, 0, 30)
+        hits, _, _ = scan.scan_orb({"XAUUSDm": self.series(path)}, ["XAUUSDm"], self.DAY, cutoff,
+                                   15, 0, 0, None, None, "gold")
+        self.assertEqual([h["symbol"] for h in hits], ["XAUUSDm"])
+
+    def test_gold_orb_is_refused_on_a_weekend(self):
+        with self.assertRaises(scan.ScanError) as ctx:
+            scan.orb_window(datetime.datetime(2026, 10, 24, 14, 30), None, 15, None,
+                            datetime.date(2026, 10, 24), "gold")
+        self.assertIn("market is closed", str(ctx.exception))
+
+    def test_stock_orb_window_still_uses_nine_thirty(self):
+        day, cutoff = scan.orb_window(datetime.datetime(2026, 10, 21, 15, 0), datetime.time(10, 15), 15, None,
+                                      datetime.date(2026, 10, 21), "stock")
+        self.assertEqual(cutoff.strftime("%H:%M"), "10:15")
+        self.assertEqual(scan.slot(day, 0).strftime("%H:%M"), "09:30")
