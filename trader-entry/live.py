@@ -12,8 +12,9 @@ trader/live_zones.json, one entry per symbol (prices from your own chart read):
 
 Prints a line only when something changes: a 5-minute bar closes (one summary per symbol),
 live price enters or leaves a buy zone, a pullback-long setup confirms, or a 15m/1h level breaks.
-On a setup it runs exit.py to write trader/plan.json. It never places an order."""
-import argparse, datetime as dt, json, os, subprocess, sys, time
+On a setup it only prints a signal: nothing is written, planned or placed. Before any order,
+run trader-budget (size) and trader-risk (checks), then give your yes. It never places an order."""
+import argparse, datetime as dt, json, os, sys, time
 import MetaTrader5 as mt5
 
 UTC = dt.timezone.utc
@@ -23,7 +24,6 @@ ap.add_argument("--until", default="20:30", help="UTC time to stop (20:30 = 15:3
 args = ap.parse_args()
 _h, _m = map(int, args.until.split(":"))
 END = dt.datetime.now(UTC).replace(hour=_h, minute=_m, second=0, microsecond=0)
-EXIT = os.path.join(os.path.expanduser("~"), ".claude", "skills", "trader-exit", "exit.py")
 try:
     CFG = json.load(open(args.zones))
 except OSError:
@@ -71,10 +71,9 @@ while dt.datetime.now(UTC) < END:
             "bull" if bull else "bear", "  -> SETUP" if setup else ""))
         if setup:
             risk = cl - c["stop"]
-            say("SETUP %s pullback long: entry %.2f stop %.2f target %.2f (2R, risk %.2f). Nothing placed."
+            say("SETUP %s pullback long: entry %.2f stop %.2f target %.2f (2R, risk %.2f). Signal only: "
+                "nothing written or placed. Next: trader-budget, then trader-risk, then your yes."
                 % (sym, cl, c["stop"], cl + 2 * risk, risk))
-            subprocess.call([sys.executable, EXIT, "plan", "--symbol", sym, "--entry", "%.2f" % cl,
-                             "--setup", "level", "--stop", "price:%.2f" % c["stop"], "--target", "2R", "--write"])
         m15 = closed(sym, mt5.TIMEFRAME_M15, 2, 900); h1 = closed(sym, mt5.TIMEFRAME_H1, 2, 3600)
         flags = set()
         if len(m15) and m15[-1]["close"] > c["up15"]: flags.add("15m close %.2f ABOVE %.2f" % (m15[-1]["close"], c["up15"]))
