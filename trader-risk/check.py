@@ -387,9 +387,11 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
     count_today = len(done_today)
     entries_today = [r for r in done_today if rec_is_entry(r)]
     loss_today = 0.0
+    unknown_loss = []        # entries placed today with no recorded max loss: the day's total is not known
     for r in entries_today:
         ml = _f(r.get("max_loss"))
         if ml is None:
+            unknown_loss.append(r)
             top_warn.append("an entry placed today (%s %s) has no max loss in the log; not counted in "
                             "the daily loss" % (r.get("side"), r.get("symbol")))
         else:
@@ -587,7 +589,12 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                 else:
                     warns.append("no stop: the max loss is not capped, so it is not counted in the daily loss")
             elif ref:
-                if (long and stop >= ref - CENT) or (not long and stop <= ref + CENT):
+                # the live price has already reached the stop: a market or limit entry now starts stopped out
+                through = live is not None and ((long and live <= stop) or (not long and live >= stop))
+                if through:
+                    later.append("stop: the price is %s, already at or through the stop %s, so this entry would "
+                                 "start stopped out" % (_p(live), _p(stop)))
+                elif (long and stop >= ref - CENT) or (not long and stop <= ref + CENT):
                     later.append("stop: the stop %s must be %s the entry %s for a %s"
                                  % (_p(stop), "below" if long else "above", _p(ref), side))
                 else:
@@ -613,7 +620,11 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                         later.append("reward:risk: no target to measure it against (min_reward_risk %s)"
                                      % _num(min_rr))
             daily = _f(c.get("max_daily_loss_usd"))
-            if daily and max_loss is not None:
+            if daily and unknown_loss:
+                # counting it as $0 would let the day's real loss go past the limit unseen
+                later.append("daily loss: an entry placed today has no recorded max loss, so today's total "
+                             "cannot be checked against your %s daily limit" % money(daily))
+            elif daily and max_loss is not None:
                 used = loss_today + batch_loss
                 if used + max_loss > daily + CENT:
                     later.append("daily loss: %s already at risk today plus %s for this one = %s, over your %s "

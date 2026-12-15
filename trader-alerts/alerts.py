@@ -420,7 +420,9 @@ def _rang_today(stamp, today):
 def ring_time(rule, status):
     """The time a time rule rings today, moved 3 hours earlier on an early close if "before_close"."""
     at = _hhmm(rule.get("at"))
-    if rule.get("before_close") and status.get("early_close"):
+    # Only a time still in the 4:00 p.m. frame moves. trader-exit has already moved a plan's flat-by to
+    # 12:55 on a 1:00 p.m. close; shifting that again would ring at 9:55.
+    if rule.get("before_close") and status.get("early_close") and at >= EARLY:
         at = (datetime.datetime.combine(datetime.date(2000, 1, 1), at) - datetime.timedelta(hours=3)).time()
     return at
 

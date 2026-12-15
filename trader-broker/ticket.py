@@ -268,6 +268,17 @@ def amount_numbers(order):
     return nums
 
 
+# Words a reply can contain that are never a ticker. Anything else that looks like
+# one (2-6 letters) must be the order's own symbol, or the yes is not for this order.
+NOT_TICKERS = set("""
+YES Y YEAH YEP YA OK OKAY SURE GO DO DOES DID DONE IT ITS IS IM I ME MY MINE A AN THE AND OR TO OF ON AT
+IN FOR WITH BY THIS THAT THESE THOSE ONE ALL ALSO BUY SELL SHORT SHARE SHARES STOCK STOCKS MARKET LIMIT
+STOP ORDER ORDERS TRADE PLACE SEND CONFIRM CONFIRMED APPROVE APPROVED PLEASE NOW TODAY GOOD DAY FLAT LOSS
+MAX MIN TARGET PROFIT TAKE BRACKET STOPLOSS STOP-LOSS TAKE-PROFIT USD DOLLAR DOLLARS WORTH HALF SOME MOST LET LETS S T RE
+LL D M VE ONE TWO THREE FOUR FIVE SIX SEVEN EIGHT NINE TEN HUNDRED THOUSAND
+""".split())
+
+
 def parse_yes(reply, order, batch_symbols=()):
     """Is this reply an explicit yes for THIS one order? Returns (ok, why)."""
     raw = (reply or "").strip()
@@ -283,9 +294,10 @@ def parse_yes(reply, order, batch_symbols=()):
     if DOUBT_WORDS & set(words[1:]):
         return False, "the reply has a condition or a doubt in it; ask again"
     sym = str(order.get("symbol", "")).upper()
-    tokens = set(re.findall(r"[A-Z][A-Z.\-]{0,6}", raw.upper()))
-    others = {s.upper() for s in batch_symbols} - {sym}
-    named = tokens & others
+    # Checked even for a batch of one: "yes, buy TSLA" on an AAPL ticket must not pass.
+    words_any = {w.upper() for w in re.findall(r"[A-Za-z]+(?:[.\-][A-Za-z]+)*", raw)}
+    named = {w for w in words_any - NOT_TICKERS
+             if len(w.replace(".", "").replace("-", "")) <= 6} - {sym}
     if named:
         return False, "the reply names %s, but this order is for %s" % (", ".join(sorted(named)), sym)
     nums = [float(n.replace(",", "")) for n in re.findall(r"\d[\d,]*(?:\.\d+)?", raw)]
