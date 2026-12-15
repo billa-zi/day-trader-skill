@@ -416,6 +416,12 @@ def collect_moves(fetcher, watch, errors=None):
     out = []
     for t in sorted(watch):
         name = "chart-%s.json" % t
+        if asset_class(t) != "stock":
+            try:
+                out.append(parse_chart(mt5_chart_text(t), t))     # gold and bitcoin: the MT5 export
+            except (OSError, NewsError) as exc:
+                errors.append("price for %s: %s" % (t, exc))
+            continue
         try:
             try:
                 data = fetcher.get(CHART % ("query2", yahoo_symbol(t)), name)
@@ -488,6 +494,10 @@ def collect(fetcher, watch, state, sec=True, forms=("8-K",), count=10, errors=No
     errors = [] if errors is None else errors
     items = []
     for t in sorted(watch):
+        if asset_class(t) != "stock":
+            errors.append("headlines for %s: MT5 has prices, not news; gold and bitcoin headlines have no "
+                          "source here after the Yahoo removal" % t)
+            continue
         try:
             items += parse_rss(fetcher.get(YAHOO % yahoo_symbol(t), "yahoo-%s.xml" % t), t)
         except NewsError as exc:

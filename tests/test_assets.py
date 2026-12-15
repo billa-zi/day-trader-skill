@@ -440,3 +440,30 @@ class MT5CandlesForGoldAndBtc(unittest.TestCase):
         with self.assertRaises(OSError) as ctx:
             check.mt5_chart_text("BTCUSDm")
         self.assertIn("export_candles.py", str(ctx.exception))
+
+
+class ScannerFromMT5(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.dir = tempfile.mkdtemp()
+        base = 1793000000 - (1793000000 % 300)
+        with open(os.path.join(self.dir, "XAUUSDm-5m.csv"), "w", encoding="utf-8") as fh:
+            fh.write("time,open,high,low,close,volume\n")
+            for k in range(6):
+                fh.write("%d,2650,2652,2648,%d,100\n" % (base + 300 * k, 2650 + k))
+        self.old = os.environ.get("MT5_DIR")
+        os.environ["MT5_DIR"] = self.dir
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.dir)
+        if self.old is None:
+            os.environ.pop("MT5_DIR", None)
+        else:
+            os.environ["MT5_DIR"] = self.old
+
+    def test_the_scanner_downloads_gold_from_mt5_not_yahoo(self):
+        data, failed = scan.fetch_spark(["XAUUSDm"], "5d", "5m", 0)
+        self.assertEqual(failed, {})
+        self.assertEqual(len(data["XAUUSDm"]["c"]), 6)
+        self.assertEqual(data["XAUUSDm"]["c"][-1], 2655.0)

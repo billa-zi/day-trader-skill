@@ -859,8 +859,16 @@ def progress(a, msg):
 
 
 def fetch_spark(symbols, rng, interval, pause, a=None):
-    """Batches of 20. -> ({SYM: series}, {SYM: error})."""
+    """Batches of 20. -> ({SYM: series}, {SYM: error}). Gold and bitcoin come from the MT5 export,
+    not Yahoo: they are read one by one from trader/mt5 and skip the batch requests."""
     data, failed = {}, {}
+    for s in symbols:
+        if asset_class(s) != "stock":
+            try:
+                data[s] = parse_chart(mt5_chart_text(s), s)
+            except (OSError, ScanError, ValueError) as e:
+                failed[s] = str(e)
+    symbols = [s for s in symbols if asset_class(s) == "stock"]
     batches = [symbols[i:i + SPARK_MAX] for i in range(0, len(symbols), SPARK_MAX)]
     for k, batch in enumerate(batches):
         if k and pause:
@@ -1102,6 +1110,8 @@ def cmd_orb(a):
             done.append(sym)
             if len(done) % 50 == 0:
                 progress(a, "  stage 2: %d v8 charts so far" % len(done))
+            if asset_class(sym) != "stock":
+                return parse_chart(mt5_chart_text(sym), sym)       # gold and bitcoin: the MT5 export
             return parse_chart(yahoo_get(chart_path(sym, rng, "%dm" % BAR_MIN)), sym)
     hits, counts, failed2 = scan_orb(data, symbols, day, cutoff, a.or_minutes, a.min_price, a.min_volume, confirm,
                                      a.max_confirm, cls)
