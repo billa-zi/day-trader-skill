@@ -1,13 +1,17 @@
-"""Trade window: live gold and bitcoin on every tick, a CURRENT ENTRIES table with the time machine's
-odds for each target, and a popup (with a beep) the moment something needs you.
-It never places or closes a trade.
+"""Trade window: live gold, the US Dollar Index (DXY) and bitcoin on every tick, a CURRENT ENTRIES
+table with the time machine's odds for each target, and a popup (with a beep) the moment something
+needs you. It never places or closes a trade.
 
     pythonw trader-entry/popup.py          (no console window; runs until you close it)
 
 Layout, top to bottom:
-  GOLD     live bid / ask on every tick (4 times a second), buy zone
-  BITCOIN  the same
-  CURRENT ENTRIES  one row per symbol (gold on top, bitcoin under it) from trader/entries.json:
+  GOLD     live bid / ask on every tick (4 times a second), 1-hour change, buy zone
+  DXY      the dollar index (DXYm on Exness), 1-hour change, and how it lines up with gold:
+           gold usually moves against the dollar, so DXY falling while gold rises backs the gold
+           move, and both rising is a warning. The 2-hour correlation of their 5-minute returns
+           says how tightly they are moving opposite each other right now (-1 = mirror image).
+  BITCOIN  live bid / ask, 1-hour change, buy zone
+  CURRENT ENTRIES  one row per symbol (gold, then bitcoin) from trader/entries.json:
            status, entry, stop, 1R and 2R targets, live R, and the time machine's
            target-first % for each target, stop-first % and neither %, rerun every minute
   last setup from trader/live_signals.jsonl
@@ -24,6 +28,7 @@ It needs MT5 open; it re-exports the candles before each run. Closing Claude Cod
 """
 import datetime as dt
 import json
+import math
 import os
 import subprocess
 import sys
@@ -40,11 +45,19 @@ TRADER = os.path.join(ROOT, "trader")
 TM = os.path.join(os.path.expanduser("~"), ".claude", "skills", "trader-timemachine", "timemachine.py")
 UTC = dt.timezone.utc
 REFRESH_MS = 250        # prices: every tick, 4 times a second
-FILES_EVERY = 5         # seconds between reads of the trader/*.json files
+FILES_EVERY = 5         # seconds between reads of the trader/*.json files and the 1-hour stats
 TM_EVERY = 60           # seconds between time machine runs
 NOWIN = 0x08000000      # CREATE_NO_WINDOW: no console flashes from the subprocesses
-BG, FG, DIM = "#111", "#fff", "#999"
-NAMES = {"XAUUSDM": "GOLD", "BTCUSDM": "BITCOIN"}
+DXY = "DXYm"
+
+# --- look -------------------------------------------------------------------------------------
+BG, CARD, CARD2, LINE = "#0d1117", "#161b22", "#1c2330", "#30363d"
+FG, DIM, MUTED = "#e6edf3", "#8b949e", "#6e7681"
+GREEN, RED, AMBER, BLUE = "#3fb950", "#f85149", "#d29922", "#58a6ff"
+ACCENT = {"XAUUSDM": "#f0b429", "DXYM": BLUE, "BTCUSDM": "#f7931a"}
+NAMES = {"XAUUSDM": "GOLD", "DXYM": "DXY", "BTCUSDM": "BITCOIN"}
+SUB = {"XAUUSDM": "XAUUSDm", "DXYM": "US Dollar Index", "BTCUSDM": "BTCUSDm"}
+F = "Segoe UI"
 
 
 def load_json(name, default):
@@ -73,6 +86,25 @@ def ordered(d):
     return sorted(d.items(), key=lambda kv: rank.get(kv[0].upper(), 9))
 
 
+def closed_closes(sym, n):
+    """Closes of the last n CLOSED 5-minute bars, oldest first."""
+    r = mt5.copy_rates_from_pos(sym, mt5.TIMEFRAME_M5, 1, n)
+    return [float(x["close"]) for x in r] if r is not None and len(r) else []
+
+
+def correlation(a, b):
+    """Pearson correlation of two return series of the same length."""
+    n = min(len(a), len(b))
+    if n < 5:
+        return None
+    a, b = a[-n:], b[-n:]
+    ma, mb = sum(a) / n, sum(b) / n
+    va = sum((x - ma) ** 2 for x in a); vb = sum((y - mb) ** 2 for y in b)
+    if not va or not vb:
+        return None
+    return sum((x - ma) * (y - mb) for x, y in zip(a, b)) / math.sqrt(va * vb)
+
+
 def run_time_machine(sym, entry, stop, target, entry_time, until):
     """One time machine run. Returns (p_target, p_stop, p_neither), or the error text."""
     cmd = [sys.executable, TM, "run", "--symbol", sym, "--entry", "%.2f" % entry, "--stop", "%.2f" % stop,
@@ -91,48 +123,84 @@ def run_time_machine(sym, entry, stop, target, entry_time, until):
 class App:
     def __init__(self, root):
         self.root = root
-        root.title("Trade window: gold and bitcoin")
+        root.title("Trade window")
         root.attributes("-topmost", True)
         root.configure(bg=BG)
-        self.status = tk.Label(root, font=("Consolas", 10), fg=DIM, bg=BG, anchor="w")
-        self.status.pack(fill="x", padx=8, pady=(6, 2))
-        self.price_box = {}
-        for key, color in (("XAUUSDM", "#ffd27a"), ("BTCUSDM", "#f7931a")):   # gold on top, bitcoin under it
-            f = tk.Frame(root, bg="#1c1c1c", highlightbackground=color, highlightthickness=1)
-            f.pack(fill="x", padx=8, pady=3)
-            tk.Label(f, text=NAMES[key], font=("Consolas", 10, "bold"), fg=color, bg="#1c1c1c",
-                     anchor="w").pack(fill="x", padx=6)
-            lbl = tk.Label(f, font=("Consolas", 17, "bold"), fg=FG, bg="#1c1c1c", anchor="w", justify="left")
-            lbl.pack(fill="x", padx=6, pady=(0, 4))
-            self.price_box[key] = lbl
-        tk.Label(root, text="CURRENT ENTRIES", font=("Consolas", 11, "bold"), fg=FG, bg=BG,
-                 anchor="w").pack(fill="x", padx=8, pady=(8, 0))
-        self.table = tk.Frame(root, bg=BG)
-        self.table.pack(fill="x", padx=8, pady=2)
-        heads = ["", "status", "entry", "stop", "1R target", "2R target", "now", "R",
+        root.minsize(820, 0)
+
+        head = tk.Frame(root, bg=BG)
+        head.pack(fill="x", padx=14, pady=(12, 4))
+        tk.Label(head, text="TRADE WINDOW", font=(F, 15, "bold"), fg=FG, bg=BG).pack(side="left")
+        self.dot = tk.Label(head, text="●", font=(F, 12), fg=GREEN, bg=BG)
+        self.dot.pack(side="right")
+        self.clock = tk.Label(head, font=(F, 11), fg=DIM, bg=BG)
+        self.clock.pack(side="right", padx=6)
+
+        self.cards = {}
+        for key in ("XAUUSDM", "DXYM", "BTCUSDM"):          # gold, its dollar, then bitcoin
+            self.cards[key] = self.make_card(key)
+
+        sec = tk.Frame(root, bg=BG)
+        sec.pack(fill="x", padx=14, pady=(14, 4))
+        tk.Label(sec, text="CURRENT ENTRIES", font=(F, 12, "bold"), fg=FG, bg=BG).pack(side="left")
+        self.tm_stamp = tk.Label(sec, text="time machine: first run...", font=(F, 9), fg=MUTED, bg=BG)
+        self.tm_stamp.pack(side="right")
+
+        self.table = tk.Frame(root, bg=LINE)
+        self.table.pack(fill="x", padx=14)
+        heads = ["", "status", "entry", "stop", "1R", "2R", "now", "R",
                  "1R first", "2R first", "stop first", "neither"]
         for c, h in enumerate(heads):
-            tk.Label(self.table, text=h, font=("Consolas", 9, "bold"), fg=DIM, bg=BG).grid(row=0, column=c, padx=4)
+            tk.Label(self.table, text=h, font=(F, 9, "bold"), fg=DIM, bg=CARD2, padx=8, pady=6,
+                     anchor="w").grid(row=0, column=c, sticky="nsew", padx=(0, 1), pady=(0, 1))
         self.cells = {}
         for r, key in enumerate(("XAUUSDM", "BTCUSDM"), start=1):
             row = []
             for c in range(len(heads)):
-                lbl = tk.Label(self.table, font=("Consolas", 10), fg=FG, bg=BG)
-                lbl.grid(row=r, column=c, padx=4, pady=2, sticky="w")
+                lbl = tk.Label(self.table, font=(F, 11, "bold" if c in (0, 6, 7) else "normal"), fg=FG,
+                               bg=CARD, padx=8, pady=8, anchor="w")
+                lbl.grid(row=r, column=c, sticky="nsew", padx=(0, 1), pady=(0, 1))
                 row.append(lbl)
+            row[0].config(fg=ACCENT[key])
             self.cells[key] = row
-        self.tm_note = tk.Label(root, font=("Consolas", 9), fg=DIM, bg=BG, anchor="w", justify="left",
-                                wraplength=760, text="Time machine: first run in progress...")
-        self.tm_note.pack(fill="x", padx=8)
-        self.signal = tk.Label(root, font=("Consolas", 10), fg="#7fdc8c", bg=BG, anchor="w", justify="left",
-                               wraplength=760)
-        self.signal.pack(fill="x", padx=8, pady=(4, 8))
+
+        self.tm_note = tk.Label(root, font=(F, 9), fg=MUTED, bg=BG, anchor="w", justify="left", wraplength=800,
+                                text="Odds: 5,000 replays to flat-by, from the live price (open) or the entry "
+                                     "(watch). 'stop first' and 'neither' are for the 2R target.")
+        self.tm_note.pack(fill="x", padx=14, pady=(6, 0))
+        self.signal = tk.Label(root, font=(F, 10), fg=GREEN, bg=BG, anchor="w", justify="left", wraplength=800)
+        self.signal.pack(fill="x", padx=14, pady=(6, 12))
+
         self.zones, self.entries, self.files_at, self.last = {}, {}, 0.0, {}
         self.bids, self.tm, self.tm_at, self.tm_busy = {}, {}, None, False
+        self.change, self.corr = {}, None
         self.seen_signals = self.count_signals()
         self.fired = {}
         self.ok = mt5.initialize()
+        if self.ok:
+            mt5.symbol_select(DXY, True)
         self.tick()
+
+    def make_card(self, key):
+        outer = tk.Frame(self.root, bg=ACCENT[key])
+        outer.pack(fill="x", padx=14, pady=4)
+        card = tk.Frame(outer, bg=CARD)
+        card.pack(fill="x", padx=(4, 0))                   # a coloured strip down the left edge
+        top = tk.Frame(card, bg=CARD)
+        top.pack(fill="x", padx=12, pady=(8, 0))
+        tk.Label(top, text=NAMES[key], font=(F, 11, "bold"), fg=ACCENT[key], bg=CARD).pack(side="left")
+        tk.Label(top, text=SUB[key], font=(F, 9), fg=MUTED, bg=CARD).pack(side="left", padx=8)
+        chip = tk.Label(top, font=(F, 9, "bold"), fg=BG, bg=MUTED, padx=6)
+        chip.pack(side="right")
+        mid = tk.Frame(card, bg=CARD)
+        mid.pack(fill="x", padx=12)
+        price = tk.Label(mid, font=(F, 24, "bold"), fg=FG, bg=CARD)
+        price.pack(side="left")
+        side = tk.Label(mid, font=(F, 10), fg=DIM, bg=CARD, justify="left")
+        side.pack(side="left", padx=12)
+        info = tk.Label(card, font=(F, 10), fg=DIM, bg=CARD, anchor="w", justify="left", wraplength=780)
+        info.pack(fill="x", padx=12, pady=(0, 8))
+        return {"price": price, "side": side, "chip": chip, "info": info}
 
     # --- alerts -----------------------------------------------------------------------------
     def count_signals(self):
@@ -155,68 +223,119 @@ class App:
     # --- the loop ---------------------------------------------------------------------------
     def tick(self):
         now = dt.datetime.now(UTC)
+        if not self.ok:
+            self.ok = mt5.initialize()
+            if self.ok:
+                mt5.symbol_select(DXY, True)
         if time.time() - self.files_at >= FILES_EVERY:
             self.files_at = time.time()
             self.zones = load_json("live_zones.json", {})
             self.entries = load_json("entries.json", {})
             self.check_signals()
-        if not self.ok:
-            self.ok = mt5.initialize()
+            self.update_stats()
+        self.clock.config(text=ny(now).strftime("%I:%M:%S %p") + " New York")
+        self.dot.config(fg=GREEN if self.ok else RED)
         syms = {k.upper(): k for k in list(self.zones) + list(self.entries)}
+        syms["DXYM"] = DXY
         for key, sym in syms.items():
-            t = mt5.symbol_info_tick(sym) if self.ok else None
-            box = self.price_box.get(key)
-            if not t:
-                if box:
-                    box.config(text="--")
-                continue
-            self.bids[key] = t.bid
-            prev = self.last.get(key, t.bid)
-            if t.bid > prev:
-                arrow, color = "▲", "#7fdc8c"
-            elif t.bid < prev:
-                arrow, color = "▼", "#ff7a7a"
-            else:
-                arrow, color = " ", FG
-            self.last[key] = t.bid
-            when = ny(dt.datetime.fromtimestamp(t.time_msc / 1000, UTC)).strftime("%H:%M:%S")
-            z = self.zones.get(sym, {})
-            if box:
-                box.config(fg=color, text="%s %.2f   ask %.2f   (%s)" % (arrow, t.bid, t.ask, when) +
-                           ("\nbuy zone %s-%s" % (z["zlo"], z["zhi"]) if z else ""))
-        self.status.config(text="%s New York   every tick   MT5 %s   time machine every %d s"
-                           % (ny(now).strftime("%I:%M:%S %p"), "connected" if self.ok else "NOT connected",
-                              TM_EVERY))
+            self.draw_price(key, sym)
+        self.draw_dxy()
         self.draw_entries(now)
         if not self.tm_busy and (self.tm_at is None or time.time() - self.tm_at >= TM_EVERY):
             self.tm_busy = True
             threading.Thread(target=self.tm_worker, daemon=True).start()
         self.root.after(REFRESH_MS, self.tick)
 
+    def draw_price(self, key, sym):
+        card = self.cards.get(key)
+        t = mt5.symbol_info_tick(sym) if self.ok else None
+        if not t or not t.bid:
+            if card:
+                card["price"].config(text="--", fg=MUTED)
+            return
+        self.bids[key] = t.bid
+        prev = self.last.get(key, t.bid)
+        arrow, color = ("▲", GREEN) if t.bid > prev else ("▼", RED) if t.bid < prev else ("", FG)
+        self.last[key] = t.bid
+        if not card:
+            return
+        digits = 3 if key == "DXYM" else 2
+        card["price"].config(text=("%s %." + str(digits) + "f") % (arrow, t.bid) if arrow else
+                             ("%." + str(digits) + "f") % t.bid, fg=color)
+        when = ny(dt.datetime.fromtimestamp(t.time_msc / 1000, UTC)).strftime("%H:%M:%S")
+        card["side"].config(text=("ask %." + str(digits) + "f\nlast tick %s") % (t.ask, when))
+        ch = self.change.get(key)
+        if ch is not None:
+            card["chip"].config(text="1h %+.2f%%" % ch, bg=GREEN if ch > 0 else RED if ch < 0 else MUTED)
+        if key != "DXYM":
+            z = self.zones.get(sym, {})
+            card["info"].config(text="buy zone %s - %s" % (z["zlo"], z["zhi"]) if z else "")
+
+    def update_stats(self):
+        """1-hour change for each card and the gold-DXY correlation (every 5 s: bars change slowly)."""
+        if not self.ok:
+            return
+        series = {}
+        for key, sym in (("XAUUSDM", "XAUUSDm"), ("DXYM", DXY), ("BTCUSDM", "BTCUSDm")):
+            c = closed_closes(sym, 25)
+            series[key] = c
+            bid = self.bids.get(key)
+            if len(c) >= 12 and bid:
+                self.change[key] = (bid / c[-12] - 1) * 100       # vs the close 12 bars (1 hour) ago
+        g, d = series.get("XAUUSDM", []), series.get("DXYM", [])
+        rg = [b / a - 1 for a, b in zip(g, g[1:])]
+        rd = [b / a - 1 for a, b in zip(d, d[1:])]
+        self.corr = correlation(rg, rd)
+
+    def draw_dxy(self):
+        g, d = self.change.get("XAUUSDM"), self.change.get("DXYM")
+        if g is None or d is None:
+            self.cards["DXYM"]["info"].config(text="waiting for bars...")
+            return
+        if d < -0.02 and g > 0:
+            read, col = "DXY falling, gold rising: the dollar backs the gold move  ✔", GREEN
+        elif d > 0.02 and g < 0:
+            read, col = "DXY rising, gold falling: dollar pressure on gold", RED
+        elif d > 0.02 and g > 0:
+            read, col = "Both rising: gold is moving against the dollar, unusual, be careful", AMBER
+        elif d < -0.02 and g < 0:
+            read, col = "Both falling: gold is weak even with a softer dollar", AMBER
+        else:
+            read, col = "DXY flat: no signal from the dollar", DIM
+        corr = ("   |   gold-DXY correlation, 2 hours of 5-min bars: %+.2f (%s)"
+                % (self.corr, "moving opposite" if self.corr < -0.3 else "moving together" if self.corr > 0.3
+                   else "loosely linked")) if self.corr is not None else ""
+        self.cards["DXYM"]["info"].config(text=read + corr, fg=col)
+
     # --- current entries ----------------------------------------------------------------------
     def draw_entries(self, now):
         for key, row in self.cells.items():
             e = next((v for k, v in self.entries.items() if k.upper() == key), None)
             if not e:
-                for lbl in row:
+                for lbl in row[1:]:
                     lbl.config(text="")
                 row[0].config(text=NAMES[key])
-                row[1].config(text="no entry", fg=DIM)
+                row[1].config(text="no entry", fg=MUTED)
                 continue
             entry, stop = float(e["entry"]), float(e["stop"])
             t1, t2 = (list(map(float, e.get("targets", []))) + [None, None])[:2]
             bid = self.bids.get(key)
             r_now = (bid - entry) / (entry - stop) if bid else None
             tm = self.tm.get(key, {})
-            vals = [NAMES[key], e.get("status", "?"), "%.2f" % entry, "%.2f" % stop,
+            vals = [NAMES[key], e.get("status", "?").upper(), "%.2f" % entry, "%.2f" % stop,
                     "%.2f" % t1 if t1 else "-", "%.2f" % t2 if t2 else "-",
                     "%.2f" % bid if bid else "--", "%+.2fR" % r_now if r_now is not None else "--",
                     tm.get("t1", "..."), tm.get("t2", "..."), tm.get("stop", "..."), tm.get("neither", "...")]
-            for lbl, v in zip(row, vals):
-                lbl.config(text=v, fg=FG)
-            row[1].config(fg="#7fdc8c" if e.get("status") == "open" else DIM)
+            for c, (lbl, v) in enumerate(zip(row, vals)):
+                if c:
+                    lbl.config(text=v, fg=FG)
+            row[0].config(text=vals[0])
+            row[1].config(fg=GREEN if e.get("status") == "open" else AMBER)
+            row[3].config(fg=RED)
+            row[4].config(fg=GREEN); row[5].config(fg=GREEN)
             if r_now is not None:
-                row[7].config(fg="#7fdc8c" if r_now > 0 else "#ff7a7a" if r_now < 0 else FG)
+                row[7].config(fg=GREEN if r_now > 0 else RED if r_now < 0 else FG)
+            row[8].config(fg=GREEN); row[9].config(fg=GREEN); row[10].config(fg=RED); row[11].config(fg=DIM)
             if e.get("status") == "open" and bid:
                 self.check_exits(key, e, entry, stop, t1, t2, bid, now)
 
@@ -277,12 +396,8 @@ class App:
                     res["stop"], res["neither"] = "%.0f%%" % (out[1] * 100), "%.0f%%" % (out[2] * 100)
                 self.tm[key] = res
             errs = ["%s: %s" % (NAMES.get(k, k), v["err"]) for k, v in self.tm.items() if "err" in v]
-            stamp = ny(dt.datetime.now(UTC)).strftime("%I:%M %p")
-            note = ("Time machine %s New York: 5,000 replays to flat-by, from the live price (open) or the "
-                    "entry (watch). 'stop first' and 'neither' are for the 2R target." % stamp)
-            if errs:
-                note += "\n" + "\n".join(errs)
-            self.root.after(0, lambda: self.tm_note.config(text=note))
+            stamp = "time machine updated %s New York" % ny(dt.datetime.now(UTC)).strftime("%I:%M %p")
+            self.root.after(0, lambda: self.tm_stamp.config(text=stamp + ("  |  " + "; ".join(errs) if errs else "")))
         finally:
             self.tm_at = time.time()
             self.tm_busy = False
@@ -296,7 +411,7 @@ class App:
             return
         if rows:
             s = rows[-1]
-            self.signal.config(text="Last setup: %s %s bar UTC  entry %.2f  stop %.2f  target %.2f"
+            self.signal.config(text="Last setup  •  %s %s bar UTC  •  entry %.2f  stop %.2f  target %.2f"
                                % (s["symbol"], s["bar"], s["entry"], s["stop"], s["target_2r"]))
         for s in rows[self.seen_signals:]:
             self.alert("NEW SETUP %s" % s["symbol"],
