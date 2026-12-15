@@ -243,3 +243,70 @@ class TicketYesAndExnessLine(unittest.TestCase):
 
     def test_the_exness_line_gives_lots(self):
         self.assertEqual(ticket.exness_line(self.GOLD), "Exness symbol XAUUSDm, volume 0.02 lots (2 units).")
+
+
+entry = load("trader-entry", "entry")
+exitm = load("trader-exit", "exit")
+scan = load("trader-scanner", "scan")
+tm = load("trader-timemachine", "timemachine")
+
+
+def minute_chart(sym, day_utc_start, n, price):
+    """n five-minute bars from day_utc_start (naive UTC), flat at price."""
+    bars = []
+    for k in range(n):
+        dt = day_utc_start + datetime.timedelta(minutes=5 * k)
+        ep = int((dt - datetime.datetime(1970, 1, 1)).total_seconds())
+        bars.append({"t": ep, "o": price, "h": price + 10, "l": price - 10, "c": price + 5, "v": 1000})
+    return {"symbol": sym, "bars": bars, "meta": {}, "prev_close": price, "data_time": None}
+
+
+class EntryWatchesGoldAndBtc(unittest.TestCase):
+    def test_bitcoin_session_runs_all_day(self):
+        now = datetime.datetime(2026, 10, 21, 4, 40)          # 00:40 New York (EDT is UTC-4)
+        c = minute_chart("BTCUSDm", datetime.datetime(2026, 10, 21, 4, 0), 12, 60000.0)
+        r = entry.evaluate(c, now, setup="orb", or_minutes=15, interval="5m", cfg=dict(entry.DEFAULTS))
+        self.assertEqual((r["opens"], r["closes"]), ("00:00", "23:59"))
+        self.assertEqual(r["status"], "waiting")
+
+    def test_gold_session_is_monday_to_thursday_to_1700(self):
+        now = datetime.datetime(2026, 10, 21, 4, 40)
+        c = minute_chart("XAUUSDm", datetime.datetime(2026, 10, 21, 4, 0), 12, 2650.0)
+        r = entry.evaluate(c, now, setup="orb", or_minutes=15, interval="5m", cfg=dict(entry.DEFAULTS))
+        self.assertEqual((r["opens"], r["closes"]), ("00:00", "17:00"))
+
+    def test_gold_is_closed_on_a_weekend_and_says_so(self):
+        now = datetime.datetime(2026, 10, 24, 16, 0)          # Saturday
+        c = minute_chart("XAUUSDm", datetime.datetime(2026, 10, 24, 4, 0), 3, 2650.0)
+        r = entry.evaluate(c, now, setup="orb", or_minutes=15, interval="5m", cfg=dict(entry.DEFAULTS))
+        self.assertEqual(r["status"], "no-data")
+        self.assertIn("XAUUSDm is closed today", r["reason"])
+        self.assertEqual(r["next_open"], "2026-10-26 00:00")
+
+
+class ExitFlatByForGoldAndBtc(unittest.TestCase):
+    def test_bitcoin_flat_by_is_its_session_close_by_default(self):
+        t, note = exitm.resolve_flat_by(datetime.date(2026, 10, 21), None, {}, None, "btc")
+        self.assertEqual(t, "23:59")
+        self.assertIn("no overnight hold", note)
+
+    def test_gold_flat_by_is_1700_by_default_and_1658_on_friday(self):
+        self.assertEqual(exitm.resolve_flat_by(datetime.date(2026, 10, 21), None, {}, None, "gold")[0], "17:00")
+        self.assertEqual(exitm.resolve_flat_by(datetime.date(2026, 10, 23), None, {}, None, "gold")[0], "16:58")
+
+    def test_stock_flat_by_is_unchanged(self):
+        self.assertEqual(exitm.resolve_flat_by(datetime.date(2026, 10, 21), None, {}, None)[0], "15:55")
+
+
+class ScannerAndTimeMachineForGoldAndBtc(unittest.TestCase):
+    def test_scanner_maps_gold_and_bitcoin_to_yahoo_symbols(self):
+        self.assertEqual(scan.to_yahoo("XAUUSDm"), "GC=F")
+        self.assertEqual(scan.to_yahoo("BTCUSDm"), "BTC-USD")
+        self.assertEqual(scan.to_yahoo("brk.b"), "BRK-B")
+
+    def test_time_machine_refuses_gold_and_bitcoin_clearly(self):
+        for sym in ("XAUUSDm", "BTCUSDm"):
+            with self.assertRaises(tm.TMError) as ctx:
+                tm.normalize_plan({"symbol": sym, "side": "buy", "date": "2026-10-21", "entry": 1,
+                                   "stop": 0.5, "target": 2, "entry_time": "10:15"})
+            self.assertIn("not built yet", str(ctx.exception))

@@ -96,6 +96,84 @@ STRONG = 0.15
 MANY_NEITHER = 0.40
 EPOCH = datetime.datetime(1970, 1, 1)
 WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+# --- asset calendar (keep in sync across trader-*/ scripts; tests/test_calendar_sync.py) ---
+GOLD_SYMBOLS = {"XAUUSD", "XAUUSDM", "GC=F", "XAU"}   # Exness gold CFD (XAUUSDm on a Standard account)
+BTC_SYMBOLS = {"BTCUSD", "BTCUSDM", "BTC-USD"}         # Exness bitcoin CFD (BTCUSDm); 24/7
+YAHOO_OF = {"XAUUSD": "GC=F", "XAUUSDM": "GC=F", "BTCUSD": "BTC-USD", "BTCUSDM": "BTC-USD"}
+LOT_SIZE = {"gold": 100.0, "btc": 1.0}   # units per lot: XAUUSDm 100 oz, BTCUSDm 1 BTC (MT5 Specification)
+LOT_STEP = 0.01                          # smallest lot change; check "Volume step" in MT5's Specification
+
+
+def asset_class(symbol):
+    s = str(symbol or "").strip().upper()
+    if s in GOLD_SYMBOLS:
+        return "gold"
+    if s in BTC_SYMBOLS:
+        return "btc"
+    return "stock"
+
+
+def lots_of(symbol, qty):
+    """Exness lots for qty units of gold or bitcoin; None for a stock."""
+    cls = asset_class(symbol)
+    return None if cls == "stock" else round(float(qty) / LOT_SIZE[cls], 4)
+
+
+def exness_name(symbol):
+    """XAUUSDM -> XAUUSDm, the way Exness spells its Standard-account symbols."""
+    s = str(symbol or "").strip().upper()
+    return s[:-1] + "m" if s in ("XAUUSDM", "BTCUSDM") else s
+
+
+def yahoo_symbol(symbol):
+    """The symbol Yahoo uses: GC=F for gold, BTC-USD for bitcoin, BRK-B for BRK.B."""
+    s = str(symbol or "").strip().upper()
+    return YAHOO_OF.get(s, s.replace(".", "-"))
+
+
+def trading_day_for(d, cls):
+    """(is_trading_day, reason) for an asset class. Stocks: the NYSE calendar."""
+    if cls == "btc":
+        return True, ""
+    if cls == "gold":
+        return (True, "") if d.weekday() < 5 else (False, "weekend")
+    return trading_day(d)
+
+
+def gold_open_et(now_et):
+    """Is XAUUSD trading at Exness at now_et (New York time)? Exness gold follows US daylight
+    saving, so in New York time it is the same all year: Sunday 18:05 to Friday 16:58, with a
+    daily break 17:00-18:05 (22:00-23:05 UTC in winter, 21:00-22:05 UTC in summer)."""
+    wd, m = now_et.weekday(), now_et.hour * 60 + now_et.minute
+    if wd == 5:
+        return False                       # Saturday: closed
+    if wd == 6:
+        return m >= 18 * 60 + 5            # Sunday: the week opens at 18:05
+    if wd == 4 and m >= 16 * 60 + 58:
+        return False                       # Friday: the week closes at 16:58
+    return not (17 * 60 <= m < 18 * 60 + 5)   # the daily break
+def asset_session(d, cls):
+    """(open, close) in New York time for gold or bitcoin on date d, or None when closed.
+    bitcoin: 00:00 to 23:59 every day. gold: 00:00 to 17:00 Mon-Thu, 00:00 to 16:58 Fri (the
+    daily break and the Sunday reopen are outside the day), nothing at weekends.
+    The opening range of such a day is its first minutes after 00:00 New York time."""
+    if cls == "btc":
+        return datetime.time(0, 0), datetime.time(23, 59)
+    if cls == "gold":
+        if d.weekday() >= 5:
+            return None
+        return datetime.time(0, 0), (datetime.time(16, 58) if d.weekday() == 4 else datetime.time(17, 0))
+    return None
+
+
+def session_of(d, cls):
+    """The day's (open, close) for any asset class: NYSE for stocks, asset_session otherwise."""
+    if cls == "stock":
+        return session(d)
+    return asset_session(d, cls)
+
+# --- end asset calendar ---
+
 NYSE_EARLY_CLOSE = {  # 1:00 p.m. ET, from https://www.nyse.com/markets/hours-calendars (read 2026-10-13)
     "2026-11-27": "day after Thanksgiving",
     "2026-12-24": "Christmas Eve",
@@ -533,6 +611,10 @@ def normalize_plan(raw, src="flags"):
     sym = str(raw.get("symbol") or "").strip().upper()
     if not re.match(r"^[A-Z][A-Z0-9.\-]{0,9}$", sym):
         raise TMError("the plan needs a ticker symbol, got %r" % raw.get("symbol"))
+    if asset_class(sym) != "stock":
+        raise TMError("the time machine replays NYSE stock sessions (78 five-minute bars, 9:30 to 4:00). "
+                      "%s is %s, and its replay is not built yet: use trader-entry watch or trader-risk "
+                      "for it instead." % (sym, "gold" if asset_class(sym) == "gold" else "bitcoin"))
     side = str(raw.get("side") or "buy").lower()
     if side not in ("buy", "sell"):
         raise TMError("side must be buy or sell, got %r" % raw.get("side"))
