@@ -191,6 +191,37 @@ def session_of(d, cls):
         return session(d)
     return asset_session(d, cls)
 
+def mt5_chart_text(sym, folder=None):
+    """A gold or bitcoin chart in Yahoo's JSON shape, from the MT5 export written by
+    mt5/export_candles.py (trader/mt5/SYMBOL-5m.csv, or MT5_DIR). Exness server time is GMT+0,
+    so the candle times are UTC. Yahoo is never asked for these symbols."""
+    import csv, json, os
+    folder = folder or os.environ.get("MT5_DIR") or os.path.join("trader", "mt5")
+    name = str(sym).strip()
+    if name.upper() in ("XAUUSDM", "BTCUSDM"):
+        name = name.upper()[:-1] + "m"       # the export is named with Exness's spelling: XAUUSDm
+    path = os.path.join(folder, "%s-5m.csv" % name)
+    if not os.path.exists(path):
+        raise OSError("no MT5 candles for %s at %s: run mt5/export_candles.py with MT5 open and logged in"
+                      % (sym, path))
+    stamps, o, h, l, c, v = [], [], [], [], [], []
+    with open(path, newline="", encoding="utf-8") as fh:
+        for row in csv.DictReader(fh):
+            stamps.append(int(float(row["time"])))
+            o.append(float(row["open"]))
+            h.append(float(row["high"]))
+            l.append(float(row["low"]))
+            c.append(float(row["close"]))
+            v.append(float(row["volume"]))
+    if not stamps:
+        raise OSError("the MT5 candle file %s is empty" % path)
+    meta = {"symbol": yahoo_symbol(sym), "dataGranularity": "5m", "exchangeTimezoneName": "UTC",
+            "regularMarketPrice": c[-1], "regularMarketTime": stamps[-1],
+            "chartPreviousClose": c[-2] if len(c) > 1 else c[-1]}
+    result = {"meta": meta, "timestamp": stamps,
+              "indicators": {"quote": [{"open": o, "high": h, "low": l, "close": c, "volume": v}]}}
+    return json.dumps({"chart": {"result": [result], "error": None}})
+
 # --- end asset calendar ---
 
 NYSE_EARLY_CLOSE = {  # 1:00 p.m. ET

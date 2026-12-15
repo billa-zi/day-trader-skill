@@ -396,3 +396,47 @@ class TimeMachineClock(unittest.TestCase):
     def test_the_end_of_a_24_hour_day_reads_midnight(self):
         self.assertEqual(tm.clock12(24 * 60), "midnight")
         self.assertEqual(tm.clock12(9 * 60 + 30), "9:30 AM")
+
+
+class MT5CandlesForGoldAndBtc(unittest.TestCase):
+    """Gold and bitcoin candles come from the MT5 export (trader/mt5/SYMBOL-5m.csv), never from Yahoo."""
+
+    def setUp(self):
+        import tempfile
+        self.dir = tempfile.mkdtemp()
+        base = 1793000000 - (1793000000 % 300)          # a 5-minute boundary
+        with open(os.path.join(self.dir, "XAUUSDm-5m.csv"), "w", encoding="utf-8") as fh:
+            fh.write("time,open,high,low,close,volume\n")
+            for k in range(6):
+                fh.write("%d,2650,2652,2648,%d,100\n" % (base + 300 * k, 2650 + k))
+        self.old = os.environ.get("MT5_DIR")
+        os.environ["MT5_DIR"] = self.dir
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.dir)
+        if self.old is None:
+            os.environ.pop("MT5_DIR", None)
+        else:
+            os.environ["MT5_DIR"] = self.old
+
+    def test_the_reader_gives_yahoo_shape_with_the_last_price(self):
+        doc = json.loads(check.mt5_chart_text("XAUUSDm"))
+        res = doc["chart"]["result"][0]
+        self.assertEqual(res["meta"]["symbol"], "GC=F")
+        self.assertEqual(res["meta"]["regularMarketPrice"], 2655.0)
+        self.assertEqual(len(res["timestamp"]), 6)
+
+    def test_alerts_reads_the_price_from_mt5_not_yahoo(self):
+        text = alerts.fetch_yahoo("XAUUSDm")
+        quote = alerts.parse_yahoo(text, "XAUUSDm")
+        self.assertEqual(quote["price"], 2655.0)
+
+    def test_the_time_machine_fetch_uses_mt5_for_gold(self):
+        tm_text = tm.fetch_chart("XAUUSDm")
+        self.assertEqual(json.loads(tm_text)["chart"]["result"][0]["meta"]["symbol"], "GC=F")
+
+    def test_a_missing_export_says_how_to_make_it(self):
+        with self.assertRaises(OSError) as ctx:
+            check.mt5_chart_text("BTCUSDm")
+        self.assertIn("export_candles.py", str(ctx.exception))
