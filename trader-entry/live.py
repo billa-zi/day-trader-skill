@@ -58,6 +58,18 @@ for s_ in os.environ.get("LIVE_DISARMED", "").split(","):   # symbols whose curr
     if s_ in state: state[s_]["armed"] = False
 say("live watch on %s every 5 s until %s UTC" % (", ".join(CFG), args.until))
 while dt.datetime.now(UTC) < END:
+    try:                                           # levels.py moves the zones as the chart changes
+        new = json.load(open(args.zones))
+    except (OSError, ValueError):
+        new = CFG
+    for s_, c_ in new.items():
+        old = CFG.get(s_, {})
+        if s_ not in state:
+            state[s_] = {"bar": None, "inzone": False, "flags": set(), "armed": True}
+        elif (old.get("zlo"), old.get("zhi")) != (c_.get("zlo"), c_.get("zhi")):
+            state[s_]["armed"] = True              # a new zone is a new setup
+            say("%s zone moved to %.2f-%.2f, stop %.2f" % (s_, c_["zlo"], c_["zhi"], c_["stop"]))
+    CFG = new
     for sym, c in CFG.items():
         st = state[sym]
         tick = mt5.symbol_info_tick(sym)

@@ -16,6 +16,9 @@ Layout, top to bottom:
            target-first % for each target, stop-first % and neither %, rerun non-stop (about every 6 s)
   last setup from trader/live_signals.jsonl
 
+Levels move by themselves: on every new 5-minute bar, levels.py recomputes each buy zone and each
+"watch" row from the live S/R. An "open" row (a trade you are in) is never changed.
+
 trader/entries.json, one entry per symbol (edit it when you take or plan a trade):
     {"XAUUSDm": {"status": "open", "entry": 3717, "stop": 3706.5, "targets": [3727.5, 3738],
                  "flat_by": "15:55", "note": "..."}}
@@ -40,6 +43,9 @@ from tkinter import messagebox
 import winsound
 
 import MetaTrader5 as mt5
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import levels                                       # noqa: E402 - fresh zones and watch entries
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TRADER = os.path.join(ROOT, "trader")
@@ -369,6 +375,12 @@ class App:
                 subprocess.run([sys.executable, os.path.join(ROOT, "mt5", "export_candles.py")], cwd=ROOT,
                                capture_output=True, timeout=120, creationflags=NOWIN)
                 self.exported_bar = bar_t
+                try:                                   # each new bar: move the zones and the watch rows
+                    levels.update(write=True)          # (an open trade is never touched)
+                    self.entries = load_json("entries.json", {})
+                    self.zones = load_json("live_zones.json", {})
+                except Exception:                      # noqa: BLE001 - keep the old levels
+                    pass
             jobs, results = [], {}
             for sym, e in ordered(self.entries):
                 key = sym.upper()
