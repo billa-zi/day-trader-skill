@@ -11,9 +11,13 @@ For each symbol, from MT5:
   stop        a full 5-minute ATR under the zone, rounded down to the cent
   up15        the nearest S/R zone ABOVE the price (a 15m close over it is flagged)
   watch entry entry at the top of the zone, that stop, targets at 1R and 2R
+  SELL, the mirror image at the nearest resistance ABOVE the price: sell zone resistance +- half a
+              5-minute ATR (s_zlo-s_zhi, s_ceiling = resistance), stop a full ATR over it (s_stop),
+              entry at the bottom of the zone, targets 1R and 2R under it. trader/entries.json gets
+              a buy row "SYMBOL" and a sell row "SYMBOL:sell". Sells need "allow_short": true.
 
 It never touches an entry whose status is "open": once you are in a trade, its entry and stop stay
-as they are (a stop is never moved further away). Long side only, like the rest of the pack.
+as they are (a stop is never moved further away).
 """
 import json
 import math
@@ -25,6 +29,7 @@ import MetaTrader5 as mt5
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TRADER = os.path.join(ROOT, "trader")
 SYMBOLS = ("XAUUSDm", "BTCUSDm")
+STICK = 1.0          # a level within this many 5-minute ATRs of the old one is the same level
 
 
 def bars(sym, tf, n):
@@ -67,6 +72,17 @@ def down(x):
     return math.floor(x * 100) / 100
 
 
+def ema(xs, n):
+    k, e = 2 / (n + 1), xs[0]
+    for x in xs[1:]:
+        e += k * (x - e)
+    return e
+
+
+def up(x):
+    return math.ceil(x * 100) / 100
+
+
 def compute(sym):
     """The new levels for one symbol, or None without data."""
     tick = mt5.symbol_info_tick(sym)
@@ -75,27 +91,40 @@ def compute(sym):
     if not tick or not tick.bid or len(h1) < 20 or len(m5) < 15:
         return None
     px, a1, a5 = tick.bid, atr(h1), atr(m5)
+    e50 = ema([x[2] for x in h1], 50)
+    trend = "up" if h1[-1][2] > e50 else "down"           # the 1-hour trend: last close vs its 50 EMA
     zs = zones(pivots(m15, 3) + pivots(h1, 3) + pivots(h4, 2), a5)
     below = [z for z in zs if z[0] < px - 0.25 * a5]
     above = [z for z in zs if z[0] > px + 0.25 * a5]
-    if not below:
+    if not below or not above:
         return None
-    # the closest band under the price (within 3/4 of an H1 ATR of the nearest), most touches wins
+    # the closest band on each side (within 3/4 of an H1 ATR of the nearest level), most touches wins
     near = max(z[0] for z in below)
-    band = [z for z in below if z[0] >= near - 0.75 * a1]
-    sup = max(band, key=lambda z: (z[1], z[0]))[0]
+    sup = max([z for z in below if z[0] >= near - 0.75 * a1], key=lambda z: (z[1], z[0]))[0]
+    near = min(z[0] for z in above)
+    res = max([z for z in above if z[0] <= near + 0.75 * a1], key=lambda z: (z[1], -z[0]))[0]
+    # BUY: a bullish close back above support; stop a full 5-minute ATR under the zone
     zlo, zhi = round(sup - 0.5 * a5, 2), round(sup + 0.5 * a5, 2)
     stop = down(zlo - a5)
-    res = min(z[0] for z in above) if above else None
-    entry = zhi
-    risk = entry - stop
+    risk = zhi - stop
+    # SELL: a bearish close back under resistance; stop a full 5-minute ATR over the zone
+    szlo, szhi = round(res - 0.5 * a5, 2), round(res + 0.5 * a5, 2)
+    sstop = up(szhi + a5)
+    srisk = sstop - szlo
     return {
-        "price": round(px, 2), "support": round(sup, 2), "resistance": round(res, 2) if res else None,
+        "price": round(px, 2), "support": round(sup, 2), "resistance": round(res, 2), "trend": trend,
+        "atr5": round(a5, 2),
         "zone": {"zlo": zlo, "zhi": zhi, "floor": round(sup, 2), "stop": stop,
-                 "up15": round(res, 2) if res else round(px + 3 * a1, 2), "dn15": round(zlo, 2), "dn60": None},
-        "watch": {"status": "watch", "entry": entry, "stop": stop,
-                  "targets": [round(entry + risk, 2), round(entry + 2 * risk, 2)], "flat_by": "15:55",
-                  "note": "auto: bullish close in %.2f-%.2f (support %.2f)" % (zlo, zhi, sup)},
+                 "s_zlo": szlo, "s_zhi": szhi, "s_ceiling": round(res, 2), "s_stop": sstop,
+                 "up15": round(res, 2), "dn15": round(zlo, 2), "dn60": None},
+        "buy": {"side": "buy", "status": "watch", "entry": zhi, "stop": stop,
+                "targets": [round(zhi + risk, 2), round(zhi + 2 * risk, 2)], "flat_by": "15:55",
+                "trend": "with" if trend == "up" else "against",
+                "note": "auto: bullish close in %.2f-%.2f (support %.2f)" % (zlo, zhi, sup)},
+        "sell": {"side": "sell", "status": "watch", "entry": szlo, "stop": sstop,
+                 "targets": [round(szlo - srisk, 2), round(szlo - 2 * srisk, 2)], "flat_by": "15:55",
+                 "trend": "with" if trend == "down" else "against",
+                 "note": "auto: bearish close in %.2f-%.2f (resistance %.2f)" % (szlo, szhi, res)},
     }
 
 
@@ -117,9 +146,23 @@ def update(write=False):
         except (OSError, ValueError):
             ef = {}
         for sym, lv in out.items():
-            zf[sym] = lv["zone"]
-            if ef.get(sym, {}).get("status") != "open":          # an open trade is never changed
-                ef[sym] = lv["watch"]
+            old, z, keep = zf.get(sym, {}), lv["zone"], STICK * lv["atr5"]
+            # a zone stays put while its level is the same S/R (within STICK 5-minute ATRs), so it
+            # does not drift with every bar's ATR, and the one-setup-per-visit rule keeps working
+            if old.get("floor") is not None and abs(old["floor"] - z["floor"]) <= keep:
+                for k in ("zlo", "zhi", "floor", "stop", "dn15"):
+                    z[k] = old[k]
+                lv["buy"] = dict(lv["buy"], entry=old["zhi"], stop=old["stop"],
+                                 targets=[round(old["zhi"] + (old["zhi"] - old["stop"]) * r, 2) for r in (1, 2)])
+            if old.get("s_ceiling") is not None and abs(old["s_ceiling"] - z["s_ceiling"]) <= keep:
+                for k in ("s_zlo", "s_zhi", "s_ceiling", "s_stop", "up15"):
+                    z[k] = old[k]
+                lv["sell"] = dict(lv["sell"], entry=old["s_zlo"], stop=old["s_stop"],
+                                  targets=[round(old["s_zlo"] - (old["s_stop"] - old["s_zlo"]) * r, 2) for r in (1, 2)])
+            zf[sym] = z
+            for row, side in ((sym, "buy"), (sym + ":sell", "sell")):   # one buy row, one sell row
+                if ef.get(row, {}).get("status") != "open":            # an open trade is never changed
+                    ef[row] = lv[side]
         for path, data in ((zpath, zf), (epath, ef)):
             tmp = path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as fh:

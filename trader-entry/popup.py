@@ -87,10 +87,16 @@ def ny(now):
     return now + dt.timedelta(hours=ny_offset(now))
 
 
+ROWS = ("XAUUSDM", "XAUUSDM:SELL", "BTCUSDM", "BTCUSDM:SELL")   # gold buy, gold sell, bitcoin buy, sell
+
+
 def ordered(d):
-    """Gold first, then bitcoin, then anything else."""
-    rank = {"XAUUSDM": 0, "BTCUSDM": 1}
-    return sorted(d.items(), key=lambda kv: rank.get(kv[0].upper(), 9))
+    """Gold first, then bitcoin; the buy row before the sell row."""
+    return sorted(d.items(), key=lambda kv: ROWS.index(kv[0].upper()) if kv[0].upper() in ROWS else 9)
+
+
+def side_of(row_key, e):
+    return e.get("side") or ("sell" if row_key.upper().endswith(":SELL") else "buy")
 
 
 def closed_closes(sym, n):
@@ -112,9 +118,10 @@ def correlation(a, b):
     return sum((x - ma) * (y - mb) for x, y in zip(a, b)) / math.sqrt(va * vb)
 
 
-def run_time_machine(sym, entry, stop, target, entry_time, until):
+def run_time_machine(sym, entry, stop, target, entry_time, until, side="buy"):
     """One time machine run. Returns (p_target, p_stop, p_neither), or the error text."""
-    cmd = [sys.executable, TM, "run", "--symbol", sym, "--entry", "%.2f" % entry, "--stop", "%.2f" % stop,
+    cmd = [sys.executable, TM, "run", "--symbol", sym, "--side", side, "--entry", "%.2f" % entry,
+           "--stop", "%.2f" % stop,
            "--target", "%.2f" % target, "--entry-time", entry_time, "--setup", "level", "--until", until,
            "--replays", "10000", "--json"]
     out = None
@@ -161,14 +168,14 @@ class App:
             tk.Label(self.table, text=h, font=(F, 9, "bold"), fg=DIM, bg=CARD2, padx=8, pady=6,
                      anchor="w").grid(row=0, column=c, sticky="nsew", padx=(0, 1), pady=(0, 1))
         self.cells = {}
-        for r, key in enumerate(("XAUUSDM", "BTCUSDM"), start=1):
+        for r, key in enumerate(ROWS, start=1):
             row = []
             for c in range(len(heads)):
                 lbl = tk.Label(self.table, font=(F, 11, "bold" if c in (0, 6, 7) else "normal"), fg=FG,
                                bg=CARD, padx=8, pady=8, anchor="w")
                 lbl.grid(row=r, column=c, sticky="nsew", padx=(0, 1), pady=(0, 1))
                 row.append(lbl)
-            row[0].config(fg=ACCENT[key])
+            row[0].config(fg=ACCENT[key.split(":")[0]])
             self.cells[key] = row
 
         self.tm_note = tk.Label(root, font=(F, 9), fg=MUTED, bg=BG, anchor="w", justify="left", wraplength=800,
@@ -179,7 +186,7 @@ class App:
         self.signal.pack(fill="x", padx=14, pady=(6, 12))
 
         self.zones, self.entries, self.files_at, self.last = {}, {}, 0.0, {}
-        self.bids, self.tm, self.tm_at, self.tm_busy = {}, {}, None, False
+        self.bids, self.asks, self.tm, self.tm_at, self.tm_busy = {}, {}, {}, None, False
         self.change, self.corr = {}, None
         self.seen_signals = self.count_signals()
         self.fired = {}
@@ -261,6 +268,7 @@ class App:
                 card["price"].config(text="--", fg=MUTED)
             return
         self.bids[key] = t.bid
+        self.asks[key] = t.ask
         prev = self.last.get(key, t.bid)
         arrow, color = ("▲", GREEN) if t.bid > prev else ("▼", RED) if t.bid < prev else ("", FG)
         self.last[key] = t.bid
@@ -317,45 +325,51 @@ class App:
     # --- current entries ----------------------------------------------------------------------
     def draw_entries(self, now):
         for key, row in self.cells.items():
+            sym_key = key.split(":")[0]
+            label = "%s %s" % (NAMES[sym_key], "SELL" if key.endswith(":SELL") else "BUY")
             e = next((v for k, v in self.entries.items() if k.upper() == key), None)
             if not e:
                 for lbl in row[1:]:
                     lbl.config(text="")
-                row[0].config(text=NAMES[key])
+                row[0].config(text=label)
                 row[1].config(text="no entry", fg=MUTED)
                 continue
+            side = side_of(key, e)
             entry, stop = float(e["entry"]), float(e["stop"])
             t1, t2 = (list(map(float, e.get("targets", []))) + [None, None])[:2]
-            bid = self.bids.get(key)
-            r_now = (bid - entry) / (entry - stop) if bid else None
+            # a buy is closed at the bid and a sell at the ask: the price its stop and targets see
+            px = self.bids.get(sym_key) if side == "buy" else self.asks.get(sym_key)
+            risk = (entry - stop) if side == "buy" else (stop - entry)
+            r_now = (((px - entry) if side == "buy" else (entry - px)) / risk) if px and risk > 0 else None
             tm = self.tm.get(key, {})
-            vals = [NAMES[key], e.get("status", "?").upper(), "%.2f" % entry, "%.2f" % stop,
+            status = e.get("status", "?").upper()
+            if e.get("trend") and status != "OPEN":          # with or against the 1-hour trend
+                status += "  \u2714 trend" if e["trend"] == "with" else "  \u2716 trend"
+            vals = [label, status, "%.2f" % entry, "%.2f" % stop,
                     "%.2f" % t1 if t1 else "-", "%.2f" % t2 if t2 else "-",
-                    "%.2f" % bid if bid else "--", "%+.2fR" % r_now if r_now is not None else "--",
+                    "%.2f" % px if px else "--", "%+.2fR" % r_now if r_now is not None else "--",
                     tm.get("t1", "..."), tm.get("t2", "..."), tm.get("stop", "..."), tm.get("neither", "...")]
-            for c, (lbl, v) in enumerate(zip(row, vals)):
-                if c:
-                    lbl.config(text=v, fg=FG)
-            row[0].config(text=vals[0])
-            row[1].config(fg=GREEN if e.get("status") == "open" else AMBER)
+            for lbl, v in zip(row, vals):
+                lbl.config(text=v, fg=FG)
+            row[0].config(fg=GREEN if side == "buy" else RED)
+            row[1].config(fg=GREEN if e.get("status") == "open" else MUTED if e.get("trend") == "against" else AMBER)
             row[3].config(fg=RED)
             row[4].config(fg=GREEN); row[5].config(fg=GREEN)
             if r_now is not None:
                 row[7].config(fg=GREEN if r_now > 0 else RED if r_now < 0 else FG)
             row[8].config(fg=GREEN); row[9].config(fg=GREEN); row[10].config(fg=RED); row[11].config(fg=DIM)
-            if e.get("status") == "open" and bid:
-                self.check_exits(key, e, entry, stop, t1, t2, bid, now)
+            if e.get("status") == "open" and px:
+                self.check_exits(key, label, side, e, entry, stop, t1, t2, px, now)
 
-    def check_exits(self, key, e, entry, stop, t1, t2, bid, now):
+    def check_exits(self, key, name, side, e, entry, stop, t1, t2, px, now):
         tag = "%s %.2f %.2f" % (key, entry, stop)        # a changed entry starts its alerts fresh
-        name = NAMES[key]
-        if bid <= stop:
-            self.once(tag + " stop", "STOP HIT %s" % name, "%s %.2f is at or under your stop %.2f.\n"
-                      "The plan says: get out now." % (name, bid, stop))
+        if (px <= stop) if side == "buy" else (px >= stop):
+            self.once(tag + " stop", "STOP HIT %s" % name, "%s %.2f reached your stop %.2f.\n"
+                      "The plan says: get out now." % (name, px, stop))
         for t, label in ((t1, "1R"), (t2, "2R")):
-            if t and bid >= t:
+            if t and ((px >= t) if side == "buy" else (px <= t)):
                 self.once(tag + label, "%s TARGET %s" % (label, name), "%s %.2f reached the %s target %.2f."
-                          % (name, bid, label, t))
+                          % (name, px, label, t))
         hh, mm = map(int, str(e.get("flat_by", "15:55")).split(":"))
         n = ny(now)
         mins = (n.replace(hour=hh, minute=mm, second=0, microsecond=0) - n).total_seconds() / 60
@@ -386,8 +400,10 @@ class App:
                 except Exception:                      # noqa: BLE001 - keep the old levels
                     pass
             jobs, results = [], {}
-            for sym, e in ordered(self.entries):
-                key = sym.upper()
+            for row_key, e in ordered(self.entries):
+                key = row_key.upper()
+                sym = row_key.split(":")[0]
+                side = side_of(row_key, e)
                 res = results.setdefault(key, {})
                 rates = mt5.copy_rates_from_pos(sym, mt5.TIMEFRAME_M5, 1, 1)   # the last CLOSED bar
                 if rates is None or not len(rates):
@@ -402,18 +418,19 @@ class App:
                     continue
                 stop = float(e["stop"])
                 start = float(e["entry"])
-                if e.get("status") == "open":            # in the trade: replay from the live price, not a
-                    tick = mt5.symbol_info_tick(sym)     # bar close that can be minutes old
-                    start = float(tick.bid) if tick and tick.bid else float(rates[0]["close"])
+                if e.get("status") == "open":            # in the trade: replay from the live price (bid for
+                    tick = mt5.symbol_info_tick(sym)     # a buy, ask for a sell), not an old bar close
+                    live = (tick.bid if side == "buy" else tick.ask) if tick else 0
+                    start = float(live) if live else float(rates[0]["close"])
                 for slot, t in zip(("t1", "t2"), e.get("targets", [])[:2]):
                     t = float(t)
-                    if start <= stop:
+                    if (start <= stop) if side == "buy" else (start >= stop):
                         res[slot] = "stop hit"
                         continue
-                    if start >= t:
+                    if (start >= t) if side == "buy" else (start <= t):
                         res[slot] = "hit"
                         continue
-                    jobs.append((key, slot, (sym, start, stop, t, entry_time, until)))
+                    jobs.append((key, slot, (sym, start, stop, t, entry_time, until, side)))
             # every run at once: one process each, so a full refresh takes about as long as one run
             with ThreadPoolExecutor(max_workers=max(1, len(jobs))) as pool:
                 outs = list(pool.map(lambda j: run_time_machine(*j[2]), jobs))
@@ -441,12 +458,14 @@ class App:
             return
         if rows:
             s = rows[-1]
-            self.signal.config(text="Last setup  •  %s %s bar UTC  •  entry %.2f  stop %.2f  target %.2f"
-                               % (s["symbol"], s["bar"], s["entry"], s["stop"], s["target_2r"]))
+            self.signal.config(text="Last setup  •  %s %s  %s bar UTC  •  entry %.2f  stop %.2f  target %.2f"
+                               % (s["symbol"], s.get("side", "buy").upper(), s["bar"], s["entry"], s["stop"],
+                                  s["target_2r"]))
         for s in rows[self.seen_signals:]:
-            self.alert("NEW SETUP %s" % s["symbol"],
-                       "%s pullback long (%s bar UTC)\nentry %.2f\nstop %.2f\ntarget %.2f (2R)\n\n"
-                       "Signal only: nothing was placed." % (s["symbol"], s["bar"], s["entry"], s["stop"],
+            what = "SELL at resistance" if s.get("side") == "sell" else "pullback BUY"
+            self.alert("NEW %s SETUP %s" % (s.get("side", "buy").upper(), s["symbol"]),
+                       "%s %s (%s bar UTC)\nentry %.2f\nstop %.2f\ntarget %.2f (2R)\n\n"
+                       "Signal only: nothing was placed." % (s["symbol"], what, s["bar"], s["entry"], s["stop"],
                                                              s["target_2r"]))
         self.seen_signals = len(rows)
 

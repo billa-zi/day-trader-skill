@@ -11,7 +11,8 @@ trader/live_zones.json, one entry per symbol (prices from your own chart read):
   stop      the stop for that setup (target is 2R); up15 / dn15 / dn60 are 15m and 1h closes to flag
 
 Prints a line only when something changes: a 5-minute bar closes (one summary per symbol),
-live price enters or leaves a buy zone, a pullback-long setup confirms, or a 15m/1h level breaks.
+live price enters or leaves a buy zone, a pullback-long setup confirms, a sell setup confirms at
+resistance (when trader/config.json has "allow_short": true), or a 15m/1h level breaks.
 On a setup it only prints a signal: nothing is written, planned or placed. Before any order,
 run trader-budget (size) and trader-risk (checks), then give your yes. It never places an order."""
 import argparse, datetime as dt, json, os, sys, time
@@ -28,6 +29,12 @@ try:
     CFG = json.load(open(args.zones))
 except OSError:
     sys.exit("no zones file at %s: write one (see the top of this file)" % args.zones)
+
+try:                                               # sells only when the user allowed them
+    ALLOW_SHORT = bool(json.load(open(os.path.join("trader", "config.json"))).get("allow_short"))
+except (OSError, ValueError):
+    ALLOW_SHORT = False
+
 
 def say(msg):
     print("%s UTC  %s" % (dt.datetime.now(UTC).strftime("%H:%M:%S"), msg), flush=True)
@@ -66,9 +73,13 @@ while dt.datetime.now(UTC) < END:
         old = CFG.get(s_, {})
         if s_ not in state:
             state[s_] = {"bar": None, "inzone": False, "flags": set(), "armed": True}
-        elif (old.get("zlo"), old.get("zhi")) != (c_.get("zlo"), c_.get("zhi")):
-            state[s_]["armed"] = True              # a new zone is a new setup
-            say("%s zone moved to %.2f-%.2f, stop %.2f" % (s_, c_["zlo"], c_["zhi"], c_["stop"]))
+        else:
+            if (old.get("zlo"), old.get("zhi")) != (c_.get("zlo"), c_.get("zhi")):
+                state[s_]["armed"] = True          # a new zone is a new setup
+                say("%s buy zone moved to %.2f-%.2f, stop %.2f" % (s_, c_["zlo"], c_["zhi"], c_["stop"]))
+            if "s_zlo" in c_ and (old.get("s_zlo"), old.get("s_zhi")) != (c_.get("s_zlo"), c_.get("s_zhi")):
+                state[s_]["s_armed"] = True
+                say("%s sell zone moved to %.2f-%.2f, stop %.2f" % (s_, c_["s_zlo"], c_["s_zhi"], c_["s_stop"]))
     CFG = new
     for sym, c in CFG.items():
         st = state[sym]
@@ -102,11 +113,31 @@ while dt.datetime.now(UTC) < END:
         if setup:
             st["armed"] = False
             risk = cl - c["stop"]
-            log_signal(symbol=sym, bar=hm(b["time"]), entry=round(cl, 2), stop=c["stop"],
+            log_signal(symbol=sym, side="buy", bar=hm(b["time"]), entry=round(cl, 2), stop=c["stop"],
                        target_2r=round(cl + 2 * risk, 2), risk=round(risk, 2))
             say("SETUP %s pullback long: entry %.2f stop %.2f target %.2f (2R, risk %.2f). Signal only: "
                 "nothing written or placed. Next: trader-budget, then trader-risk, then your yes."
                 % (sym, cl, c["stop"], cl + 2 * risk, risk))
+        if "s_zlo" in c and ALLOW_SHORT:
+            # SELL, the mirror image: the bar reaches the sell zone, stays under the sell stop,
+            # and closes bearish (or as a shooting star) back under the resistance (s_ceiling)
+            st.setdefault("s_armed", True)
+            bear = cl < o or (rng > 0 and h - max(o, cl) > 2 * body)
+            sell = h >= c["s_zlo"] and h <= c["s_stop"] and bear and cl < c["s_ceiling"]
+            if not st["s_armed"] and (h < c["s_zlo"] - (c["s_zhi"] - c["s_zlo"]) or cl > c["s_stop"]):
+                st["s_armed"] = True
+                say("%s sell zone reset: the next bearish close in %.2f-%.2f is a new setup"
+                    % (sym, c["s_zlo"], c["s_zhi"]))
+            if sell and not st["s_armed"]:
+                sell = False
+                say("%s %s bar closed bearish in the sell zone again: same setup, already reported" % (sym, hm(b["time"])))
+            if sell:
+                st["s_armed"] = False
+                risk = c["s_stop"] - cl
+                log_signal(symbol=sym, side="sell", bar=hm(b["time"]), entry=round(cl, 2), stop=c["s_stop"],
+                           target_2r=round(cl - 2 * risk, 2), risk=round(risk, 2))
+                say("SETUP %s SELL at resistance: entry %.2f stop %.2f target %.2f (2R, risk %.2f). Signal only: "
+                    "nothing written or placed." % (sym, cl, c["s_stop"], cl - 2 * risk, risk))
         m15 = closed(sym, mt5.TIMEFRAME_M15, 2, 900); h1 = closed(sym, mt5.TIMEFRAME_H1, 2, 3600)
         flags = set()
         if len(m15) and m15[-1]["close"] > c["up15"]: flags.add("15m close %.2f ABOVE %.2f" % (m15[-1]["close"], c["up15"]))
