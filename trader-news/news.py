@@ -219,6 +219,24 @@ def trading_day_for(d, cls):
     if cls == "gold":
         return (True, "") if d.weekday() < 5 else (False, "weekend")
     return trading_day(d)
+
+
+def gold_hours_open(now_utc, hours):
+    """Is XAUUSD trading at now_utc (naive UTC)? hours is "HH:MM-HH:MM" in Exness server time
+    (GMT+0), copied from MT5 (Specification, Sessions); Mon-Fri by server date.
+    None when hours is not set or not readable."""
+    if not hours:
+        return None
+    try:
+        a, b = [int(x) * 60 + int(y) for x, y in (p.strip().split(":") for p in str(hours).split("-"))]
+    except ValueError:
+        return None
+    if not (0 <= a < 1440 and 0 <= b <= 1440) or a == b:
+        return None
+    if now_utc.weekday() >= 5:
+        return False
+    m = now_utc.hour * 60 + now_utc.minute
+    return (a <= m < b) if a < b else (m >= a or m < b)
 # --- end asset calendar ---
 
 

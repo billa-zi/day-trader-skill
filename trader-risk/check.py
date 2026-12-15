@@ -113,6 +113,24 @@ def trading_day_for(d, cls):
     if cls == "gold":
         return (True, "") if d.weekday() < 5 else (False, "weekend")
     return trading_day(d)
+
+
+def gold_hours_open(now_utc, hours):
+    """Is XAUUSD trading at now_utc (naive UTC)? hours is "HH:MM-HH:MM" in Exness server time
+    (GMT+0), copied from MT5 (Specification, Sessions); Mon-Fri by server date.
+    None when hours is not set or not readable."""
+    if not hours:
+        return None
+    try:
+        a, b = [int(x) * 60 + int(y) for x, y in (p.strip().split(":") for p in str(hours).split("-"))]
+    except ValueError:
+        return None
+    if not (0 <= a < 1440 and 0 <= b <= 1440) or a == b:
+        return None
+    if now_utc.weekday() >= 5:
+        return False
+    m = now_utc.hour * 60 + now_utc.minute
+    return (a <= m < b) if a < b else (m >= a or m < b)
 # --- end asset calendar ---
 HHMM = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 CENT = 0.005
@@ -239,9 +257,18 @@ def _shift(t, hours):
     return dt.time()
 
 
-def window_check(now_et, c, cls="stock"):
+def window_check(now_et, c, cls="stock", now_utc=None):
     """Reasons an entry cannot be placed now (New York time). Empty when the window is off.
-    Stocks follow the NYSE session; gold is Mon-Fri and bitcoin is 24/7 (no close)."""
+    Stocks follow the NYSE session; gold trades only in "gold_hours" (Mon-Fri, server time);
+    bitcoin is 24/7 (no close)."""
+    if cls == "gold":
+        open_ = gold_hours_open(now_utc or eastern_to_utc(now_et), c.get("gold_hours"))
+        if open_ is None:
+            return ["window: set \"gold_hours\" in trader/config.json to XAUUSD's trading hours "
+                    "from MT5 (Specification, Sessions), as \"HH:MM-HH:MM\" in server time (GMT+0)"], []
+        if not open_:
+            return ["window: XAUUSD is outside its trading hours (%s server time, Mon-Fri)"
+                    % c.get("gold_hours")], []
     before = hhmm(c.get("no_entries_before"), "no_entries_before")
     after = hhmm(c.get("no_entries_after"), "no_entries_after")
     if before is None and after is None:
@@ -681,7 +708,7 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
             if cap_t and len(entries_today) + batch_entries >= cap_t:
                 later.append("trades: %d entries placed today plus %d passed earlier in this batch, your limit "
                              "is %d a day" % (len(entries_today), batch_entries, cap_t))
-            later.extend(window_check(now_et, c, asset_class(sym))[0])
+            later.extend(window_check(now_et, c, asset_class(sym), now_utc)[0])
             if c.get("pdt_guard") and pdt_n >= 3:
                 later.append("pdt: %d day trades in the last 5 business days (%s); a 4th trips the "
                              "pattern-day-trader rule your broker applies (\"pdt_guard\": true)"
