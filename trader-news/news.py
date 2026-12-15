@@ -192,9 +192,11 @@ class Fetcher(object):
 
 
 # --- asset calendar (keep in sync across trader-*/ scripts; tests/test_calendar_sync.py) ---
-GOLD_SYMBOLS = {"XAUUSD", "GC=F", "XAU"}     # Exness gold CFD; Mon-Fri
-BTC_SYMBOLS = {"BTCUSD", "BTC-USD"}          # Exness bitcoin CFD; 24/7
-YAHOO_OF = {"XAUUSD": "GC=F", "BTCUSD": "BTC-USD"}
+GOLD_SYMBOLS = {"XAUUSD", "XAUUSDM", "GC=F", "XAU"}   # Exness gold CFD (XAUUSDm on a Standard account)
+BTC_SYMBOLS = {"BTCUSD", "BTCUSDM", "BTC-USD"}         # Exness bitcoin CFD (BTCUSDm); 24/7
+YAHOO_OF = {"XAUUSD": "GC=F", "XAUUSDM": "GC=F", "BTCUSD": "BTC-USD", "BTCUSDM": "BTC-USD"}
+LOT_SIZE = {"gold": 100.0, "btc": 1.0}   # units per lot: XAUUSDm 100 oz, BTCUSDm 1 BTC (MT5 Specification)
+LOT_STEP = 0.01                          # smallest lot change; check "Volume step" in MT5's Specification
 
 
 def asset_class(symbol):
@@ -204,6 +206,18 @@ def asset_class(symbol):
     if s in BTC_SYMBOLS:
         return "btc"
     return "stock"
+
+
+def lots_of(symbol, qty):
+    """Exness lots for qty units of gold or bitcoin; None for a stock."""
+    cls = asset_class(symbol)
+    return None if cls == "stock" else round(float(qty) / LOT_SIZE[cls], 4)
+
+
+def exness_name(symbol):
+    """XAUUSDM -> XAUUSDm, the way Exness spells its Standard-account symbols."""
+    s = str(symbol or "").strip().upper()
+    return s[:-1] + "m" if s in ("XAUUSDM", "BTCUSDM") else s
 
 
 def yahoo_symbol(symbol):

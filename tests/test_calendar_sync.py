@@ -9,7 +9,7 @@ from _load import ROOT
 MARK_START = "# --- asset calendar"
 MARK_END = "# --- end asset calendar ---"
 FILES = ["trader-risk/check.py", "trader-alerts/alerts.py", "trader-news/news.py",
-         "trader-analyst/facts.py"]  # extended as each tool gains the block
+         "trader-analyst/facts.py", "trader-broker/ticket.py", "trader-budget/size.py"]  # extended as each tool gains the block
 
 
 def block(rel):

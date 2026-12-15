@@ -182,3 +182,64 @@ class GoldTradingHours(unittest.TestCase):
     def test_the_risk_check_blocks_gold_in_the_daily_break(self):
         self.assertEqual(self.gold_at(datetime.datetime(2026, 12, 16, 22, 30)), "BLOCK")   # winter break
         self.assertEqual(self.gold_at(datetime.datetime(2026, 12, 16, 15, 0)), "PASS")     # Wed 10:00 ET
+
+
+size = load("trader-budget", "size")
+ticket = load("trader-broker", "ticket")
+
+SIZE_CFG = {"budget": 10000, "max_loss_per_trade_usd": 50, "max_position_pct": 100, "max_order_usd": 0,
+            "cash_buffer_pct": 0, "min_reward_risk": 1.0, "min_order_usd": 0}
+
+
+class ExnessSymbolsAndLots(unittest.TestCase):
+    def test_standard_account_symbols(self):
+        self.assertEqual(check.asset_class("XAUUSDm"), "gold")
+        self.assertEqual(check.asset_class("BTCUSDm"), "btc")
+        self.assertEqual(check.yahoo_symbol("XAUUSDm"), "GC=F")
+        self.assertEqual(check.yahoo_symbol("BTCUSDm"), "BTC-USD")
+        self.assertEqual(check.exness_name("xauusdm"), "XAUUSDm")
+        self.assertEqual(check.exness_name("BTCUSDM"), "BTCUSDm")
+
+    def test_lots_use_the_account_contract_sizes(self):
+        self.assertEqual(check.lots_of("XAUUSDm", 2), 0.02)      # 100 oz a lot
+        self.assertEqual(check.lots_of("BTCUSDm", 0.05), 0.05)   # 1 BTC a lot
+        self.assertIsNone(check.lots_of("AAPL", 8))
+
+
+class BudgetSizesInLotSteps(unittest.TestCase):
+    def test_bitcoin_is_sized_in_hundredths(self):
+        plan = {"symbol": "BTCUSDm", "entry": 60000, "stop": 59000, "target": 62000}
+        s = size.size_trade(plan, SIZE_CFG)
+        self.assertEqual(s["qty"], 0.05)                       # $50 / $1,000 risk a BTC
+        o = size.bracket_order(s)
+        self.assertEqual(o["qty"], "0.05")
+        self.assertIn("0.05 lots", o["why"])
+
+    def test_gold_is_sized_in_whole_ounces(self):
+        plan = {"symbol": "XAUUSDm", "entry": 2650, "stop": 2630, "target": 2680}
+        s = size.size_trade(plan, SIZE_CFG)
+        self.assertEqual(s["qty"], 2)                          # $50 / $20 = 2.5, down to 2 oz
+        self.assertIn("0.02 lots", size.bracket_order(s)["why"])
+
+    def test_stocks_still_size_in_whole_shares(self):
+        plan = {"symbol": "TSLA", "entry": 364.18, "stop": 358.32, "target": 370.04}
+        self.assertEqual(size.size_trade(plan, SIZE_CFG)["qty"], 8)
+
+
+class TicketYesAndExnessLine(unittest.TestCase):
+    GOLD = {"symbol": "XAUUSDm", "side": "buy", "qty": "2", "type": "market", "time_in_force": "day"}
+    AAPL = {"symbol": "AAPL", "side": "buy", "qty": "8", "type": "market", "time_in_force": "day"}
+
+    def yes(self, reply, order):
+        return ticket.parse_yes(reply, order, [order["symbol"]])[0]
+
+    def test_a_yes_for_the_other_asset_is_refused(self):
+        self.assertFalse(self.yes("yes BTCUSDm", self.GOLD))
+        self.assertFalse(self.yes("yes XAUUSDm", self.AAPL))
+
+    def test_a_yes_naming_the_same_asset_counts(self):
+        for r in ("yes", "yes XAUUSDm", "yes xauusd", "yes 2 XAUUSDm"):
+            self.assertTrue(self.yes(r, self.GOLD), r)
+
+    def test_the_exness_line_gives_lots(self):
+        self.assertEqual(ticket.exness_line(self.GOLD), "Exness symbol XAUUSDm, volume 0.02 lots (2 units).")

@@ -272,12 +272,75 @@ def round_cent(x):
     return math.floor(float(x) * 100 + 0.5 + EPS) / 100.0
 
 
-def shares_for(usd, per_share):
-    """Whole shares that fit in usd at per_share, in exact integer cents."""
+# --- asset calendar (keep in sync across trader-*/ scripts; tests/test_calendar_sync.py) ---
+GOLD_SYMBOLS = {"XAUUSD", "XAUUSDM", "GC=F", "XAU"}   # Exness gold CFD (XAUUSDm on a Standard account)
+BTC_SYMBOLS = {"BTCUSD", "BTCUSDM", "BTC-USD"}         # Exness bitcoin CFD (BTCUSDm); 24/7
+YAHOO_OF = {"XAUUSD": "GC=F", "XAUUSDM": "GC=F", "BTCUSD": "BTC-USD", "BTCUSDM": "BTC-USD"}
+LOT_SIZE = {"gold": 100.0, "btc": 1.0}   # units per lot: XAUUSDm 100 oz, BTCUSDm 1 BTC (MT5 Specification)
+LOT_STEP = 0.01                          # smallest lot change; check "Volume step" in MT5's Specification
+
+
+def asset_class(symbol):
+    s = str(symbol or "").strip().upper()
+    if s in GOLD_SYMBOLS:
+        return "gold"
+    if s in BTC_SYMBOLS:
+        return "btc"
+    return "stock"
+
+
+def lots_of(symbol, qty):
+    """Exness lots for qty units of gold or bitcoin; None for a stock."""
+    cls = asset_class(symbol)
+    return None if cls == "stock" else round(float(qty) / LOT_SIZE[cls], 4)
+
+
+def exness_name(symbol):
+    """XAUUSDM -> XAUUSDm, the way Exness spells its Standard-account symbols."""
+    s = str(symbol or "").strip().upper()
+    return s[:-1] + "m" if s in ("XAUUSDM", "BTCUSDM") else s
+
+
+def yahoo_symbol(symbol):
+    """The symbol Yahoo uses: GC=F for gold, BTC-USD for bitcoin, BRK-B for BRK.B."""
+    s = str(symbol or "").strip().upper()
+    return YAHOO_OF.get(s, s.replace(".", "-"))
+
+
+def trading_day_for(d, cls):
+    """(is_trading_day, reason) for an asset class. Stocks: the NYSE calendar."""
+    if cls == "btc":
+        return True, ""
+    if cls == "gold":
+        return (True, "") if d.weekday() < 5 else (False, "weekend")
+    return trading_day(d)
+
+
+def gold_open_et(now_et):
+    """Is XAUUSD trading at Exness at now_et (New York time)? Exness gold follows US daylight
+    saving, so in New York time it is the same all year: Sunday 18:05 to Friday 16:58, with a
+    daily break 17:00-18:05 (22:00-23:05 UTC in winter, 21:00-22:05 UTC in summer)."""
+    wd, m = now_et.weekday(), now_et.hour * 60 + now_et.minute
+    if wd == 5:
+        return False                       # Saturday: closed
+    if wd == 6:
+        return m >= 18 * 60 + 5            # Sunday: the week opens at 18:05
+    if wd == 4 and m >= 16 * 60 + 58:
+        return False                       # Friday: the week closes at 16:58
+    return not (17 * 60 <= m < 18 * 60 + 5)   # the daily break
+# --- end asset calendar ---
+
+
+def shares_for(usd, per_share, step=1):
+    """Whole shares that fit in usd at per_share, in exact integer cents. With a step
+    (gold and bitcoin: one lot step, in units) the count is in whole steps instead."""
     u, p = int(round(float(usd) * 100)), int(round(float(per_share) * 100))
     if p <= 0 or u <= 0:
         return 0
-    return u // p
+    if step == 1:
+        return u // p
+    n = int(math.floor(float(usd) / (float(per_share) * step) + EPS))
+    return round(n * step, 6)
 
 
 def _price(x):
@@ -354,6 +417,8 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
     risk_c = int(round((ref - stop) * 100))
     reward_c = int(round((target - ref) * 100))
     risk = risk_c / 100.0
+    cls = asset_class(sym)
+    step = 1 if cls == "stock" else round(LOT_STEP * LOT_SIZE[cls], 6)   # gold 1 oz, bitcoin 0.01
 
     cash_buffer = round(budget * buf_pct / 100.0, 2)
     available = budget - cash_buffer
@@ -366,18 +431,19 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
     limits = []
     max_loss = _f(c.get("max_loss_per_trade_usd"))
     if max_loss:
-        limits.append({"name": "max loss", "usd": max_loss, "per": risk, "shares": shares_for(max_loss, risk),
-                       "how": "%s max loss / %s risk a share" % (money(max_loss), _price(risk))})
+        limits.append({"name": "max loss", "usd": max_loss, "per": risk, "shares": shares_for(max_loss, risk, step),
+                       "how": "%s max loss / %s risk %s" % (money(max_loss), _price(risk),
+                                                          "a share" if cls == "stock" else "a unit")})
     cap_pct = _f(c.get("max_position_pct"))
     if cap_pct:
         cap = round(budget * cap_pct / 100.0, 2)
-        limits.append({"name": "position cap", "usd": cap, "per": ref, "shares": shares_for(cap, ref),
+        limits.append({"name": "position cap", "usd": cap, "per": ref, "shares": shares_for(cap, ref, step),
                        "how": "%s%% of %s = %s / %s" % (_num(cap_pct), money(budget), money(cap), _price(ref))})
     max_order = _f(c.get("max_order_usd"))
     if max_order:
-        limits.append({"name": "max order", "usd": max_order, "per": ref, "shares": shares_for(max_order, ref),
+        limits.append({"name": "max order", "usd": max_order, "per": ref, "shares": shares_for(max_order, ref, step),
                        "how": "%s / %s" % (money(max_order), _price(ref))})
-    limits.append({"name": "cash", "usd": available, "per": ref, "shares": shares_for(available, ref),
+    limits.append({"name": "cash", "usd": available, "per": ref, "shares": shares_for(available, ref, step),
                    "how": "%s = %s / %s" % (cash_note, money(available), _price(ref))})
 
     qty = max(0, min(l["shares"] for l in limits))
@@ -400,8 +466,9 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
                    "would block it. No order. Skip it, or make a new plan with trader-exit."
                    % (reward_c / float(risk_c), _price(target), _price(ref), _price(stop), _num(c["min_reward_risk"])))
     elif cost < float(c.get("min_order_usd") or 0) - 0.005:
-        refusal = ("%d share%s of %s is %s, under your %s minimum order. No order."
-                   % (qty, "" if qty == 1 else "s", sym, money(cost), money(c["min_order_usd"])))
+        refusal = ("%s %s of %s is %s, under your %s minimum order. No order."
+                   % (_num(qty), ("unit" if cls != "stock" else "share") + ("" if qty == 1 else "s"),
+                      sym, money(cost), money(c["min_order_usd"])))
     return {
         "symbol": sym, "side": "buy", "setup": plan.get("setup", ""), "date": plan.get("date"),
         "entry_time": plan.get("entry_time", ""), "entry_plan": round_cent(entry_plan),
@@ -415,20 +482,26 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
     }
 
 
+def _unit_words(s):
+    """"shares" for a stock; "units (0.05 lots)" for gold or bitcoin."""
+    lots = lots_of(s["symbol"], s["qty"])
+    return "shares" if lots is None else "units (%s lots)" % ("%g" % lots)
+
+
 def bracket_order(s):
     """The one proposed order, Alpaca place_stock_order fields (strings) plus why and plan."""
     if s["refusal"] or s["qty"] <= 0:
         return None
-    o = {"symbol": s["symbol"], "side": "buy", "qty": str(int(s["qty"])), "type": s["order_type"],
+    o = {"symbol": s["symbol"], "side": "buy", "qty": _num(s["qty"]), "type": s["order_type"],
          "time_in_force": "day"}
     if s["order_type"] == "limit":
         o["limit_price"] = _price(s["entry"])
     setup = SETUP_WORDS.get(s["setup"], s["setup"] or "day trade")
-    why = ("%s on %s: %d shares, bound by your %s (%d x %s = %s at the stop)"
-           % (setup, s["symbol"], s["qty"], {"max loss": "%s max loss per trade" % money(s["max_loss_per_trade_usd"] or 0),
+    why = ("%s on %s: %s %s, bound by your %s (%s x %s = %s at the stop)"
+           % (setup, s["symbol"], _num(s["qty"]), _unit_words(s), {"max loss": "%s max loss per trade" % money(s["max_loss_per_trade_usd"] or 0),
                                              "position cap": "position cap", "max order": "max order",
                                              "cash": "cash after the buffer"}[s["bound_by"]],
-              s["qty"], _price(s["risk_per_share"]), money(s["max_loss"])))
+              _num(s["qty"]), _price(s["risk_per_share"]), money(s["max_loss"])))
     o.update({
         "order_class": "bracket",
         "take_profit_limit_price": _price(s["target"]),
@@ -453,30 +526,40 @@ def plan_report(s, order, notes=()):
         lines.append(n)
     src = {"plan": "the plan's entry", "price": "the latest price, above the plan's entry",
            "limit": "your limit price"}[s["entry_from"]]
-    lines.append("Sized at %s (%s). Risk %s a share (entry %s minus stop %s). Reward:risk %.2f."
+    cfd = asset_class(s["symbol"]) != "stock"
+    lines.append(("Sized at %s (%s). Risk %s " + ("a unit" if cfd else "a share")
+                  + " (entry %s minus stop %s). Reward:risk %.2f.")
                  % (_price(s["entry"]), src, _price(s["risk_per_share"]), _price(s["entry"]), _price(s["stop"]),
                     s["reward_risk"]))
     lines.append("")
-    lines.append("Limits (whole shares; the smallest one wins):")
+    lines.append("Limits (%s; the smallest one wins):" % ("whole 0.01-lot steps" if cfd else "whole shares"))
     for l in s["limits"]:
-        lines.append("  %-13s %-58s %3d shares%s" % (l["name"], l["how"], l["shares"],
-                                                      "  <- binds" if l["binds"] else ""))
+        lines.append("  %-13s %-58s %3s %s%s" % (l["name"], l["how"], _num(l["shares"]),
+                                                  "units" if cfd else "shares",
+                                                  "  <- binds" if l["binds"] else ""))
     lines.append("")
     if order is None:
         lines.append("No order: " + s["refusal"])
         lines.append("Education and tooling, not financial advice.")
         return "\n".join(lines)
-    lines.append("Size: %d shares of %s = %s at %s. Max loss at the stop: %d x %s = %s."
-                 % (s["qty"], s["symbol"], money(s["cost"]), _price(s["entry"]), s["qty"],
+    lines.append("Size: %s %s of %s = %s at %s. Max loss at the stop: %s x %s = %s."
+                 % (_num(s["qty"]), _unit_words(s), s["symbol"], money(s["cost"]), _price(s["entry"]),
+                    _num(s["qty"]),
                     _price(s["risk_per_share"]), money(s["max_loss"])))
     lines.append("A stop is an order, not a promise: in a fast market it can fill below %s." % _price(s["stop"]))
     lines.append("")
-    lines.append("Proposed bracket order (place_stock_order arguments, nothing has been placed):")
     how = "limit %s" % order["limit_price"] if order["type"] == "limit" else "market"
-    lines.append("  buy %s %s, %s, day, take-profit %s, stop-loss %s"
-                 % (order["qty"], order["symbol"], how, order["take_profit_limit_price"],
-                    order["stop_loss_stop_price"]))
-    if s["flat_by"]:
+    if cfd:
+        lines.append("Proposed Exness order (you place it yourself; nothing has been placed):")
+        lines.append("  buy %s %s lots (%s units), %s, take-profit %s, stop-loss %s"
+                     % (exness_name(order["symbol"]), "%g" % lots_of(order["symbol"], order["qty"]),
+                        order["qty"], how, order["take_profit_limit_price"], order["stop_loss_stop_price"]))
+    else:
+        lines.append("Proposed bracket order (place_stock_order arguments, nothing has been placed):")
+        lines.append("  buy %s %s, %s, day, take-profit %s, stop-loss %s"
+                     % (order["qty"], order["symbol"], how, order["take_profit_limit_price"],
+                        order["stop_loss_stop_price"]))
+    if s["flat_by"] and not cfd:
         lines.append("Flat by %s New York: anything still open then gets closed (trader-alerts rings, "
                      "trader-broker flatten)." % s["flat_by"])
     lines.append("")

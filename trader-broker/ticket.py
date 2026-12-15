@@ -279,6 +279,65 @@ LL D M VE ONE TWO THREE FOUR FIVE SIX SEVEN EIGHT NINE TEN HUNDRED THOUSAND
 """.split())
 
 
+# --- asset calendar (keep in sync across trader-*/ scripts; tests/test_calendar_sync.py) ---
+GOLD_SYMBOLS = {"XAUUSD", "XAUUSDM", "GC=F", "XAU"}   # Exness gold CFD (XAUUSDm on a Standard account)
+BTC_SYMBOLS = {"BTCUSD", "BTCUSDM", "BTC-USD"}         # Exness bitcoin CFD (BTCUSDm); 24/7
+YAHOO_OF = {"XAUUSD": "GC=F", "XAUUSDM": "GC=F", "BTCUSD": "BTC-USD", "BTCUSDM": "BTC-USD"}
+LOT_SIZE = {"gold": 100.0, "btc": 1.0}   # units per lot: XAUUSDm 100 oz, BTCUSDm 1 BTC (MT5 Specification)
+LOT_STEP = 0.01                          # smallest lot change; check "Volume step" in MT5's Specification
+
+
+def asset_class(symbol):
+    s = str(symbol or "").strip().upper()
+    if s in GOLD_SYMBOLS:
+        return "gold"
+    if s in BTC_SYMBOLS:
+        return "btc"
+    return "stock"
+
+
+def lots_of(symbol, qty):
+    """Exness lots for qty units of gold or bitcoin; None for a stock."""
+    cls = asset_class(symbol)
+    return None if cls == "stock" else round(float(qty) / LOT_SIZE[cls], 4)
+
+
+def exness_name(symbol):
+    """XAUUSDM -> XAUUSDm, the way Exness spells its Standard-account symbols."""
+    s = str(symbol or "").strip().upper()
+    return s[:-1] + "m" if s in ("XAUUSDM", "BTCUSDM") else s
+
+
+def yahoo_symbol(symbol):
+    """The symbol Yahoo uses: GC=F for gold, BTC-USD for bitcoin, BRK-B for BRK.B."""
+    s = str(symbol or "").strip().upper()
+    return YAHOO_OF.get(s, s.replace(".", "-"))
+
+
+def trading_day_for(d, cls):
+    """(is_trading_day, reason) for an asset class. Stocks: the NYSE calendar."""
+    if cls == "btc":
+        return True, ""
+    if cls == "gold":
+        return (True, "") if d.weekday() < 5 else (False, "weekend")
+    return trading_day(d)
+
+
+def gold_open_et(now_et):
+    """Is XAUUSD trading at Exness at now_et (New York time)? Exness gold follows US daylight
+    saving, so in New York time it is the same all year: Sunday 18:05 to Friday 16:58, with a
+    daily break 17:00-18:05 (22:00-23:05 UTC in winter, 21:00-22:05 UTC in summer)."""
+    wd, m = now_et.weekday(), now_et.hour * 60 + now_et.minute
+    if wd == 5:
+        return False                       # Saturday: closed
+    if wd == 6:
+        return m >= 18 * 60 + 5            # Sunday: the week opens at 18:05
+    if wd == 4 and m >= 16 * 60 + 58:
+        return False                       # Friday: the week closes at 16:58
+    return not (17 * 60 <= m < 18 * 60 + 5)   # the daily break
+# --- end asset calendar ---
+
+
 def parse_yes(reply, order, batch_symbols=()):
     """Is this reply an explicit yes for THIS one order? Returns (ok, why)."""
     raw = (reply or "").strip()
@@ -298,6 +357,9 @@ def parse_yes(reply, order, batch_symbols=()):
     words_any = {w.upper() for w in re.findall(r"[A-Za-z]+(?:[.\-][A-Za-z]+)*", raw)}
     named = {w for w in words_any - NOT_TICKERS
              if len(w.replace(".", "").replace("-", "")) <= 6} - {sym}
+    named |= {w for w in words_any if asset_class(w) != "stock"}   # gold and bitcoin names, any length
+    cls = asset_class(sym)
+    named = {w for w in named if not (cls != "stock" and asset_class(w) == cls)}   # same asset, other spelling
     if named:
         return False, "the reply names %s, but this order is for %s" % (", ".join(sorted(named)), sym)
     nums = [float(n.replace(",", "")) for n in re.findall(r"\d[\d,]*(?:\.\d+)?", raw)]
@@ -361,6 +423,15 @@ def kind_of(order, rv):
 
 # ---------------------------------------------------------------- rendering
 
+def exness_line(order):
+    """The symbol and volume to type into Exness: lots for gold and bitcoin."""
+    sym = str(order.get("symbol", "")).upper()
+    lots = lots_of(sym, order.get("qty")) if order.get("qty") is not None else None
+    if lots is None:
+        return "Exness symbol %s, qty %s." % (exness_name(sym), order.get("qty"))
+    return "Exness symbol %s, volume %s lots (%s units)." % (exness_name(sym), "%g" % lots, order.get("qty"))
+
+
 def render(order, idx, total, cfg, risk, state, today):
     ready, label, rv = status_of(order, risk, state, today)
     broker = str(cfg.get("broker", "alpaca")).lower()
@@ -380,7 +451,7 @@ def render(order, idx, total, cfg, risk, state, today):
         lines.append("  IBKR account, and it only goes to the market after you approve it there.")
     elif broker == "exness":
         lines.append("  You place this yourself in the Exness platform. Claude never sends it.")
-        lines.append("  Use the symbol above (XAUUSD or BTCUSD) and the units shown in qty.")
+        lines.append("  " + exness_line(order))
     else:
         lines.append("  Claude will call place_stock_order with exactly:")
         for l in json.dumps(tool_input(order), indent=2).splitlines():
@@ -537,6 +608,7 @@ def cmd_approve(a):
     elif str(cfg.get("broker", "alpaca")).lower() == "exness":
         print("Place it yourself in the Exness platform, with exactly this ticket:")
         print("  %s" % " ".join(plain_parts(order)))
+        print("  " + exness_line(order))
         print("Then: ticket.py result --index %d --status placed|denied|failed" % a.index)
     else:
         print("Now call place_stock_order with exactly:")
