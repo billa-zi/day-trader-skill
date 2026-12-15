@@ -379,7 +379,10 @@ class App:
                     self.tm[key] = {"t1": "session", "t2": "over"}
                     continue
                 stop = float(e["stop"])
-                start = float(rates[0]["close"]) if e.get("status") == "open" else float(e["entry"])
+                start = float(e["entry"])
+                if e.get("status") == "open":            # in the trade: replay from the live price, not a
+                    tick = mt5.symbol_info_tick(sym)     # bar close that can be minutes old
+                    start = float(tick.bid) if tick and tick.bid else float(rates[0]["close"])
                 for slot, t in zip(("t1", "t2"), e.get("targets", [])[:2]):
                     t = float(t)
                     if start <= stop:
