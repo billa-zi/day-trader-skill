@@ -32,6 +32,15 @@ except OSError:
 def say(msg):
     print("%s UTC  %s" % (dt.datetime.now(UTC).strftime("%H:%M:%S"), msg), flush=True)
 
+LOG = os.path.join("trader", "live_signals.jsonl")
+
+def log_signal(**fields):
+    """Append one setup to trader/live_signals.jsonl (local, one JSON object per line)."""
+    os.makedirs(os.path.dirname(LOG), exist_ok=True)
+    fields["at"] = dt.datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with open(LOG, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(fields) + "\n")
+
 def hm(t): return dt.datetime.fromtimestamp(int(t), UTC).strftime("%H:%M")
 
 def closed(sym, tf, n, secs):
@@ -71,6 +80,8 @@ while dt.datetime.now(UTC) < END:
             "bull" if bull else "bear", "  -> SETUP" if setup else ""))
         if setup:
             risk = cl - c["stop"]
+            log_signal(symbol=sym, bar=hm(b["time"]), entry=round(cl, 2), stop=c["stop"],
+                       target_2r=round(cl + 2 * risk, 2), risk=round(risk, 2))
             say("SETUP %s pullback long: entry %.2f stop %.2f target %.2f (2R, risk %.2f). Signal only: "
                 "nothing written or placed. Next: trader-budget, then trader-risk, then your yes."
                 % (sym, cl, c["stop"], cl + 2 * risk, risk))
