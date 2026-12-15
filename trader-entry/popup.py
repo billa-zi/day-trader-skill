@@ -3,8 +3,8 @@ It pops up a message (with a beep) the moment something needs you. It never plac
 
     pythonw trader-entry/popup.py          (no console window; runs until you close it)
 
-It reads, every 5 seconds:
-  MT5                        live bid for every symbol in trader/live_zones.json
+It reads MT5 every tick (4 times a second) and the files every 5 seconds:
+  MT5                        live bid and ask for every symbol in trader/live_zones.json
   trader/live_signals.jsonl  new setups written by trader-entry/live.py  -> popup "NEW SETUP"
   trader/plan.json           your trade (entry, stop, target, flat by)  -> popups at the stop,
                              at 1R (partial), at the target, 5 minutes before flat-by and at flat-by
@@ -23,7 +23,8 @@ import MetaTrader5 as mt5
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TRADER = os.path.join(ROOT, "trader")
 UTC = dt.timezone.utc
-REFRESH_MS = 5000
+REFRESH_MS = 250        # prices: every tick, 4 times a second
+FILES_EVERY = 5         # seconds between reads of the trader/*.json files
 
 
 def load_json(name, default):
@@ -65,6 +66,7 @@ class App:
         self.plan_key = None
         self.fired = set()
         self.ok = mt5.initialize()
+        self.zones, self.plan_data, self.files_at, self.last = {}, None, 0.0, {}
         self.tick()
 
     def count_signals(self):
@@ -81,28 +83,35 @@ class App:
 
     def tick(self):
         now = dt.datetime.now(UTC)
-        zones = load_json("live_zones.json", {})
-        bids = {}
+        if time.time() - self.files_at >= FILES_EVERY:   # the files change rarely: read them every 5 s
+            self.files_at = time.time()
+            self.zones = load_json("live_zones.json", {})
+            self.plan_data = load_json("plan.json", None)
+            self.check_signals()
         if not self.ok:
             self.ok = mt5.initialize()
-        for sym in zones:
+        bids, lines = {}, []
+        for sym, z in self.zones.items():
             t = mt5.symbol_info_tick(sym) if self.ok else None
-            if t:
-                bids[sym.upper()] = t.bid
-        self.status.config(text="%s New York   (refresh 5 s, MT5 %s)"
+            if not t:
+                lines.append("%-8s --" % sym)
+                continue
+            bids[sym.upper()] = t.bid
+            prev = self.last.get(sym, t.bid)
+            arrow = "\u25b2" if t.bid > prev else "\u25bc" if t.bid < prev else " "
+            if t.bid != prev or sym not in self.last:
+                self.last[sym] = t.bid
+            when = dt.datetime.fromtimestamp(t.time_msc / 1000, UTC)
+            lines.append("%-8s %s %.2f  ask %.2f  (%s)   zone %s-%s"
+                         % (sym, arrow, t.bid, t.ask, ny(when).strftime("%H:%M:%S"), z.get("zlo"), z.get("zhi")))
+        self.status.config(text="%s New York   (every tick, MT5 %s)"
                            % (ny(now).strftime("%I:%M:%S %p"), "connected" if self.ok else "NOT connected"))
-        lines = []
-        for sym, z in zones.items():
-            b = bids.get(sym.upper())
-            lines.append("%-8s %s   buy zone %s-%s" % (sym, "%.2f" % b if b else "--",
-                                                       z.get("zlo"), z.get("zhi")))
         self.prices.config(text="\n".join(lines) or "no symbols in trader/live_zones.json")
         self.check_plan(now, bids)
-        self.check_signals()
         self.root.after(REFRESH_MS, self.tick)
 
     def check_plan(self, now, bids):
-        p = load_json("plan.json", None)
+        p = self.plan_data
         if not p or "entry" not in p:
             self.plan.config(text="No trade plan (trader/plan.json)")
             return
@@ -117,9 +126,11 @@ class App:
         ny_now = ny(now)
         flat = ny_now.replace(hour=hh, minute=mm, second=0, microsecond=0)
         mins = (flat - ny_now).total_seconds() / 60
+        gap = ("  to stop %.2f | to target %.2f | %+.2fR" % (bid - stop, target - bid, (bid - entry) / (entry - stop))
+               if bid else "")
         self.plan.config(text="TRADE %s long  entry %.2f\n  stop %.2f   partial (1R) %.2f   target %.2f\n"
-                              "  now %s   flat by %s New York (%s)"
-                         % (sym, entry, stop, partial, target, "%.2f" % bid if bid else "--",
+                              "  now %s%s\n  flat by %s New York (%s)"
+                         % (sym, entry, stop, partial, target, "%.2f" % bid if bid else "--", gap,
                             p.get("flat_by", "15:55"), "%d min left" % mins if mins > 0 else "time is up"))
         if bid is not None:
             if bid <= stop and "stop" not in self.fired:
