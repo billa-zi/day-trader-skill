@@ -48,6 +48,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import levels                                       # noqa: E402 - fresh zones and watch entries
 import news                                         # noqa: E402 - US economic calendar
 import live                                         # noqa: E402 - the 5-second setup watch
+import market_stats                                 # noqa: E402 - volume, volatility, heat map, news moves
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TRADER = os.path.join(ROOT, "trader")
@@ -151,6 +152,8 @@ class App:
         self.dot.pack(side="right")
         self.clock = tk.Label(head, font=(F, 11), fg=DIM, bg=BG)
         self.clock.pack(side="right", padx=6)
+        tk.Button(head, text="HEAT MAP", font=(F, 9, "bold"), fg=FG, bg=CARD2, activebackground=LINE,
+                  activeforeground=FG, relief="flat", padx=10, command=self.open_heatmap).pack(side="right", padx=10)
 
         self.cards = {}
         for key in ("XAUUSDM", "DXYM", "BTCUSDM"):          # gold, its dollar, then bitcoin
@@ -171,8 +174,8 @@ class App:
 
         self.table = tk.Frame(root, bg=LINE)
         self.table.pack(fill="x", padx=14)
-        heads = ["", "status", "entry", "stop", "1R", "2R", "now", "R",
-                 "WIN 1R", "WIN 2R", "LOSS", "neither"]
+        heads = ["", "status", "entry", "stop", "Target 1", "Target 2", "now", "P/L x risk",
+                 "WIN T1", "WIN T2", "LOSS", "neither"]
         for c, h in enumerate(heads):
             tk.Label(self.table, text=h, font=(F, 9, "bold"), fg=DIM, bg=CARD2, padx=8, pady=6,
                      anchor="w").grid(row=0, column=c, sticky="nsew", padx=(0, 1), pady=(0, 1))
@@ -189,7 +192,8 @@ class App:
 
         self.tm_note = tk.Label(root, font=(F, 9), fg=MUTED, bg=BG, anchor="w", justify="left", wraplength=800,
                                 text="Odds: 10,000 replays to flat-by, from the live price (open) or the entry "
-                                     "(watch). WIN = target hit first, LOSS = stop hit first (for 2R), "
+                                     "(watch). Target 1 = as far from the entry as the stop, Target 2 = twice that. "
+                                     "WIN = that target hit first, LOSS = stop hit first (for Target 2), "
                                      "neither = still open at flat-by. Every NEW SETUP is replayed before it pops up.")
         self.tm_note.pack(fill="x", padx=14, pady=(6, 0))
         self.signal = tk.Label(root, font=(F, 10), fg=GREEN, bg=BG, anchor="w", justify="left", wraplength=800)
@@ -198,6 +202,8 @@ class App:
         self.zones, self.entries, self.files_at, self.last = {}, {}, 0.0, {}
         self.bids, self.asks, self.tm, self.tm_at, self.tm_busy = {}, {}, {}, None, False
         self.change, self.corr = {}, None
+        self.vv, self.vv_at, self.vv_state, self.vv_alert_at = {}, 0.0, {}, {}
+        self.reactions = {}                              # (hour, minute) -> {sym: news_reaction}
         self.seen_signals = self.count_signals()
         self.fired = {}
         self.ok = mt5.initialize()
@@ -291,6 +297,11 @@ class App:
             def load():
                 try:
                     self.events = news.upcoming(dt.datetime.now(UTC))
+                    for t in {ny(e[0]).replace(second=0, microsecond=0) for e in self.events}:
+                        k = (t.hour, t.minute - t.minute % 5)
+                        if k not in self.reactions and self.ok:
+                            self.reactions[k] = {sym: market_stats.news_reaction(sym, *k)
+                                                 for sym in ("XAUUSDm", "BTCUSDm")}
                 finally:
                     self.news_busy = False
             threading.Thread(target=load, daemon=True).start()
@@ -304,6 +315,16 @@ class App:
             when = ("in %dh %02dm" % divmod(int(mins), 60)) if mins >= 0 else ("%d min ago" % -mins)
             parts.append("%s %s  %s New York (%s)%s" % ("\u25cf" if imp == "High" else "\u25cb", title,
                          ny(t).strftime("%a %I:%M %p"), when, ("  f %s / p %s" % (fc, prev)) if fc or prev else ""))
+            n = ny(t)
+            rx = self.reactions.get((n.hour, n.minute - n.minute % 5), {})
+            bits = []
+            for sym, nm, fmt in (("XAUUSDm", "gold", "$%.1f"), ("BTCUSDm", "btc", "$%.0f")):
+                r = rx.get(sym)
+                if r:
+                    bits.append("%s \u25b2%.0f%% \u25bc%.0f%% (~%s)" % (nm, 100 * r["up"], 100 * r["down"], fmt % r["median"]))
+            if bits:
+                parts.append("      next 30 min at this time, last %d days:  %s" % (
+                    max(r["n"] for r in rx.values() if r), "   ".join(bits)))
         hot = news.news_time(now, evs)
         self.news_lbl.config(text="\n".join(parts), fg=RED if hot else FG)
         t, imp, title = evs[0][:3]
@@ -312,6 +333,75 @@ class App:
             self.once("news %s %s" % (title, t.isoformat()), "US NEWS in %d min" % mins,
                       "%s at %s New York.\nGold and bitcoin can jump past a stop in seconds."
                       % (title, ny(t).strftime("%I:%M %p")))
+
+    def open_heatmap(self):
+        """A second window: average 5-minute range by New York hour and weekday, last 40 days."""
+        win = tk.Toplevel(self.root, bg=BG)
+        win.title("Heat map")
+        win.attributes("-topmost", True)
+        tk.Label(win, text="HEAT MAP  \u2022  how much gold and bitcoin move, by New York hour (last 40 days)",
+                 font=(F, 12, "bold"), fg=FG, bg=BG).pack(anchor="w", padx=14, pady=(12, 4))
+        holder = tk.Frame(win, bg=BG)
+        holder.pack(fill="x", padx=14)
+        tk.Label(holder, text="loading from MT5...", font=(F, 10), fg=MUTED, bg=BG).pack(anchor="w")
+        guide = ("HOW TO READ IT\n"
+                 "\u2022 Each square is one hour of one weekday, in New York time. The number is the average size of "
+                 "a 5-minute candle (high minus low, in dollars) in that hour.\n"
+                 "\u2022 Bright red = the market moves a lot: news hours (8:30 AM, 10:00 AM), the London and New York "
+                 "opens. Targets come faster there, but stops get hit faster too.\n"
+                 "\u2022 Dark = quiet: small candles, fake breakouts are common, targets take longer.\n"
+                 "\u2022 The white box is now. A trade in a bright hour needs a wider stop; in a dark hour a "
+                 "tight stop is fine, but expect slower moves.\n"
+                 "\u2022 The small % under each number is how often that hour closed UP. Near 50% means no edge.\n"
+                 "\u2022 Gold is closed 5-6 PM New York and from Friday 5 PM to Sunday 6 PM (empty squares).\n"
+                 "\u2022 Volume on the cards is tick volume (price changes per bar): a CFD broker has no real "
+                 "exchange volume, but ticks rise and fall with real activity.")
+        tk.Label(win, text=guide, font=(F, 9), fg=DIM, bg=BG, justify="left", anchor="w",
+                 wraplength=1100).pack(fill="x", padx=14, pady=(8, 12))
+
+        def load():
+            data = {}
+            if self.ok:
+                for sym in ("XAUUSDm", "BTCUSDm"):
+                    data[sym] = market_stats.heatmap(sym)
+            self.root.after(0, lambda: draw(data))
+
+        def draw(data):
+            for w in holder.winfo_children():
+                w.destroy()
+            n = ny(dt.datetime.now(UTC))
+            days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+            for sym, cells in data.items():
+                if not cells:
+                    continue
+                tk.Label(holder, text=NAMES[sym.upper()], font=(F, 11, "bold"), fg=ACCENT[sym.upper()],
+                         bg=BG).pack(anchor="w", pady=(8, 2))
+                cw, ch, lw = 44, 30, 40
+                cv = tk.Canvas(holder, width=lw + 24 * cw, height=ch * 8 + 4, bg=BG, highlightthickness=0)
+                cv.pack(anchor="w")
+                top = max(v[0] for v in cells.values()) or 1
+                for hr in range(24):
+                    cv.create_text(lw + hr * cw + cw / 2, ch / 2, text="%d%s" % (hr % 12 or 12, "a" if hr < 12 else "p"),
+                                   fill=MUTED, font=(F, 8))
+                for wd in range(7):
+                    y = ch * (wd + 1)
+                    cv.create_text(lw / 2, y + ch / 2, text=days[wd], fill=DIM, font=(F, 8))
+                    for hr in range(24):
+                        x = lw + hr * cw
+                        v = cells.get((wd, hr))
+                        if not v:
+                            cv.create_rectangle(x + 1, y + 1, x + cw - 1, y + ch - 1, fill=CARD, outline="")
+                            continue
+                        f = v[0] / top
+                        col = "#%02x%02x%02x" % (int(30 + 210 * f), int(40 + 60 * (1 - f)), int(60 * (1 - f) + 30))
+                        cv.create_rectangle(x + 1, y + 1, x + cw - 1, y + ch - 1, fill=col, outline="")
+                        cv.create_text(x + cw / 2, y + ch / 2 - 5,
+                                       text=("%.1f" % v[0]) if v[0] < 100 else "%.0f" % v[0], fill=FG, font=(F, 8))
+                        cv.create_text(x + cw / 2, y + ch / 2 + 7, text="%.0f%%" % (100 * v[1]), fill=FG,
+                                       font=(F, 7))
+                        if (wd, hr) == (n.weekday(), n.hour):
+                            cv.create_rectangle(x, y, x + cw, y + ch, outline="#ffffff", width=2)
+        threading.Thread(target=load, daemon=True).start()
 
     def draw_price(self, key, sym):
         card = self.cards.get(key)
@@ -337,10 +427,54 @@ class App:
             card["chip"].config(text="1h %+.2f%%" % ch, bg=GREEN if ch > 0 else RED if ch < 0 else MUTED)
         if key != "DXYM":
             z = self.zones.get(sym, {})
-            card["info"].config(text="buy zone %s - %s" % (z["zlo"], z["zhi"]) if z else "")
+            v = self.vv.get(sym)
+            vtxt = ("volume %.1fx (%s, %d ticks)   volatility %.1fx (%s)"
+                    % (v["volume"], v["vol_label"], v["ticks"], v["volatility"], v["vlt_label"])) if v else ""
+            ztxt = ("buy zone %s - %s" % (z["zlo"], z["zhi"]) if z else "") + (
+                ("   sell zone %s - %s" % (z["s_zlo"], z["s_zhi"])) if z.get("s_zlo") else "")
+            card["info"].config(text=ztxt + ("\n" + vtxt if vtxt else ""),
+                                fg=AMBER if v and "HIGH" in (v["vol_label"], v["vlt_label"]) else DIM)
+
+    def update_vv(self):
+        """Volume and volatility against the same time of day, every 30 s, off the UI thread."""
+        if time.time() - self.vv_at < 30 or getattr(self, "vv_busy", False) or not self.ok:
+            return
+        self.vv_at, self.vv_busy = time.time(), True
+
+        def load():
+            try:
+                for sym in ("XAUUSDm", "BTCUSDm"):
+                    v = market_stats.volume_volatility(sym)
+                    if v:
+                        self.vv[sym] = v
+            finally:
+                self.vv_busy = False
+        threading.Thread(target=load, daemon=True).start()
+
+    def check_vv(self):
+        """A popup when a symbol's volume or volatility turns HIGH or LOW (at most every 30 min each)."""
+        for sym, v in list(self.vv.items()):
+            state = (v["vol_label"], v["vlt_label"])
+            old = self.vv_state.get(sym)
+            self.vv_state[sym] = state
+            if old is None or state == old or state == ("normal", "normal"):
+                continue
+            if time.time() - self.vv_alert_at.get(sym, 0) < 1800:
+                continue
+            self.vv_alert_at[sym] = time.time()
+            nm = NAMES[sym.upper()]
+            self.alert("%s volume %s / volatility %s" % (nm, v["vol_label"], v["vlt_label"]),
+                       "%s, %s bar New York:\nvolume %.1fx its usual for this time (%d ticks vs %.0f)\n"
+                       "volatility %.1fx its usual\n\n%s" % (
+                           nm, v["bar"], v["volume"], v["ticks"], v["avg_ticks"], v["volatility"],
+                           "HIGH: big players are active, moves run further and stops get hit faster."
+                           if "HIGH" in state else
+                           "LOW: a quiet market, breakouts often fail and targets take longer."))
 
     def update_stats(self):
         """1-hour change for each card and the gold-DXY correlation (every 5 s: bars change slowly)."""
+        self.update_vv()
+        self.check_vv()
         if not self.ok:
             return
         series = {}
@@ -402,7 +536,7 @@ class App:
                 status += "  \u2714 trend" if e["trend"] == "with" else "  \u2716 trend"
             vals = [label, status, "%.2f" % entry, "%.2f" % stop,
                     "%.2f" % t1 if t1 else "-", "%.2f" % t2 if t2 else "-",
-                    "%.2f" % px if px else "--", "%+.2fR" % r_now if r_now is not None else "--",
+                    "%.2f" % px if px else "--", "%+.2fx" % r_now if r_now is not None else "--",
                     tm.get("t1", "..."), tm.get("t2", "..."), tm.get("stop", "..."), tm.get("neither", "...")]
             for lbl, v in zip(row, vals):
                 lbl.config(text=v, fg=FG)
@@ -421,9 +555,9 @@ class App:
         if (px <= stop) if side == "buy" else (px >= stop):
             self.once(tag + " stop", "STOP HIT %s" % name, "%s %.2f reached your stop %.2f.\n"
                       "The plan says: get out now." % (name, px, stop))
-        for t, label in ((t1, "1R"), (t2, "2R")):
+        for t, label in ((t1, "Target 1"), (t2, "Target 2")):
             if t and ((px >= t) if side == "buy" else (px <= t)):
-                self.once(tag + label, "%s TARGET %s" % (label, name), "%s %.2f reached the %s target %.2f."
+                self.once(tag + label, "%s HIT %s" % (label.upper(), name), "%s %.2f reached %s %.2f."
                           % (name, px, label, t))
         hh, mm = map(int, str(e.get("flat_by", "15:55")).split(":"))
         n = ny(now)
@@ -521,16 +655,17 @@ class App:
         for s in rows[self.seen_signals:]:
             what = "SELL at resistance" if s.get("side") == "sell" else "pullback BUY"
             if s.get("win_2r") is not None:          # the time machine ran before the setup was reported
-                odds = ("10,000 replays to flat-by:\n  WIN  1R first  %.0f%%\n  WIN  2R first  %.0f%%\n"
-                        "  LOSS stop first %.0f%%\n  neither        %.0f%%\n\n"
+                odds = ("10,000 replays to flat-by:\n  WIN  Target 1 first  %.0f%%\n  WIN  Target 2 first  %.0f%%\n"
+                        "  LOSS stop first      %.0f%%\n  neither              %.0f%%\n\n"
                         % (100 * (s.get("win_1r") or 0), 100 * s["win_2r"], 100 * s["loss"], 100 * s["neither"]))
             elif s.get("tm_error"):
                 odds = "time machine could not run: %s\n\n" % s["tm_error"]
             else:
                 odds = ""
             self.alert("NEW %s SETUP %s" % (s.get("side", "buy").upper(), s["symbol"]),
-                       "%s %s (%s bar UTC)\nentry %.2f\nstop %.2f\ntarget %.2f (2R)\n\n"
+                       "%s %s (%s bar UTC)\nentry %.2f\nstop %.2f\nTarget 1 %s\nTarget 2 %.2f\n\n"
                        "%s%s%sSignal only: nothing was placed." % (s["symbol"], what, s["bar"], s["entry"], s["stop"],
+                                                                 ("%.2f" % s["target_1r"]) if s.get("target_1r") else "-",
                                                                  s["target_2r"],
                        {True: "WITH the 1-hour trend\n", False: "AGAINST the 1-hour trend\n"}.get(s.get("trend"), ""),
                        ("US NEWS close: %s\n" % s["news"]) if s.get("news") else "", odds))

@@ -41,6 +41,7 @@ def fetch():
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump(data, fh)
         os.replace(tmp, CACHE)
+        archive(data)
         return data
     except Exception:                                 # noqa: BLE001 - offline: use the old copy
         try:
@@ -48,6 +49,23 @@ def fetch():
                 return json.load(fh)
         except (OSError, ValueError):
             return []
+
+
+def archive(data):
+    """Keep every USD event ever fetched in trader/calendar_history.jsonl (one per line, no repeats),
+    so each release builds its own history: how gold and bitcoin moved the last times it came out."""
+    path = os.path.join(os.path.dirname(CACHE), "calendar_history.jsonl")
+    seen = set()
+    try:
+        with open(path, encoding="utf-8") as fh:
+            seen = {(r.get("date"), r.get("title")) for r in map(json.loads, fh) if r}
+    except (OSError, ValueError):
+        pass
+    new = [e for e in data if e.get("country") == "USD" and (e.get("date"), e.get("title")) not in seen]
+    if new:
+        with open(path, "a", encoding="utf-8") as fh:
+            for e in new:
+                fh.write(json.dumps(e) + "\n")
 
 
 def us_events(data, impacts=("High", "Medium")):
