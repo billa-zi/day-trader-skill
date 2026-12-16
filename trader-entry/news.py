@@ -98,7 +98,7 @@ def mt5_calendar(max_age_h=6):
                 t -= dt.timedelta(seconds=int(r.get("server_offset") or 0))      # server time -> UTC
                 num = lambda k: float(r[k]) if r.get(k) not in (None, "") else None   # noqa: E731
                 out.append((t, r["importance"], r["event"], num("actual"), num("forecast"), num("previous")))
-        return sorted(out)
+        return sorted(out, key=lambda e: e[0])
     except (OSError, ValueError, KeyError):
         return None
 
