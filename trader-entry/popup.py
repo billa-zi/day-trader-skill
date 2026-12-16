@@ -732,7 +732,8 @@ class App:
         corr = ("   |   gold-DXY correlation, 2 hours of 5-min bars: %+.2f (%s)"
                 % (self.corr, "moving opposite" if self.corr < -0.3 else "moving together" if self.corr > 0.3
                    else "loosely linked")) if self.corr is not None else ""
-        self.cards["DXYM"]["info"].config(text=read, fg=col)
+        self.cards["DXYM"]["info"].config(fg=col, text="Dollar %s %+.2f%%   Gold %s %+.2f%%  (last hour)\n%s" % (
+            "\u25b2" if d > 0 else "\u25bc", d, "\u25b2" if g > 0 else "\u25bc", g, read))
         c = self.cards["DXYM"]["cells"]
         c["buy"].config(text="%+.3f%%  %s" % (d, "UP" if d > 0.02 else "DOWN" if d < -0.02 else "flat"),
                         fg=GREEN if d > 0.02 else RED if d < -0.02 else FG)
