@@ -36,18 +36,28 @@ def rsi(c, n=14):
 
 
 def checks(sym):
-    """{tf: {'ema': 1|-1, 'rsi': value, 'hist': value, 'hist_prev': value}} from closed bars."""
-    out = {}
+    """{tf: indicator values} from MT5's closed bars."""
+    got = {}
     for name, tf in TFS:
         r = mt5.copy_rates_from_pos(sym, tf, 1, 120)
-        if r is None or len(r) < 60:
+        if r is not None and len(r) >= 60:
+            got[name] = [(float(x["high"]), float(x["low"]), float(x["close"])) for x in r]
+    return checks_bars(got)
+
+
+def checks_bars(bars):
+    """{tf: indicator values} from {tf: [(high, low, close), ...] oldest first} (the backtest uses this)."""
+    out = {}
+    for name, _ in TFS:
+        r = bars.get(name)
+        if not r or len(r) < 60:
             continue
-        c = [float(x["close"]) for x in r]
+        c = [x[2] for x in r]
         e20, e50 = ema(c, 20), ema(c, 50)
         macd = [a - b for a, b in zip(ema(c, 12), ema(c, 26))]
         sig = ema(macd, 9)
-        hi = [float(x["high"]) for x in r]
-        lo = [float(x["low"]) for x in r]
+        hi = [x[0] for x in r]
+        lo = [x[1] for x in r]
         ks = []                                            # Stochastic %K (14) over the last 3 bars
         for i in range(len(c) - 3, len(c)):
             h14, l14 = max(hi[i - 13:i + 1]), min(lo[i - 13:i + 1])

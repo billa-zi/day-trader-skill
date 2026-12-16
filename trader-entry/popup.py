@@ -929,8 +929,11 @@ class App:
                        {True: "WITH the 1-hour trend\n", False: "AGAINST the 1-hour trend\n"}.get(s.get("trend"), ""),
                        (("US NEWS close: %s\n" % s["news"]) if s.get("news") else "")
                        + (("Indicators: %s  (%s)\n" % (s["tools"], s.get("tools_detail", ""))) if s.get("tools") else "")
+                       + (("Session: %s\n" % s["session"]) if s.get("session") else "")
                        + (("Grade %s: A = with the trend, indicators 70%%+ agree, Target 2 first 34%%+, no news "
-                           "close; B = three of those; C = fewer.\n" % s["grade"]) if s.get("grade") else ""),
+                           "close; B = three of those; C = fewer. A+ = A in the New York morning (8-12): the best "
+                           "group in the 17-month backtest, +0.20 x risk a trade before spread.\n" % s["grade"])
+                          if s.get("grade") else ""),
                        odds))
         self.seen_signals = len(rows)
 

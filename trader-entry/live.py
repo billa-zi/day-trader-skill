@@ -35,6 +35,7 @@ import MetaTrader5 as mt5
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import news                                         # noqa: E402
 import confirm                                      # noqa: E402
+from backtest import session                        # noqa: E402 - Asia / London / New York / NY afternoon
 
 UTC = dt.timezone.utc
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -150,7 +151,10 @@ class Watcher:
                #   34% or more (above the 33% that breaks even at 2R) / no high-impact US release close
                "grade": "ABCC"[min(3, 4 - sum([with_trend is True, ttot and tn >= 0.7 * ttot,
                                                isinstance(r2, tuple) and r2[0] >= 0.34, not hot]))],
+               "session": session(dt.datetime.fromtimestamp(int(bar) + 300, UTC)),
                "at": dt.datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")}
+        if rec["grade"] == "A" and rec["session"] == "New York":
+            rec["grade"] = "A+"      # the backtest's best group: A-grade in the New York morning
         os.makedirs(TRADER, exist_ok=True)
         with open(SIGNALS, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(rec) + "\n")
