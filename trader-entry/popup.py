@@ -266,8 +266,8 @@ class App:
         info = tk.Label(card, font=(F, 8), fg=DIM, bg=CARD, anchor="w", justify="left", wraplength=270)
         cells = {}
         if key == "DXYM":
-            info.pack(fill="x", padx=12, pady=(0, 8))
-        else:                                              # zones, volume and buyers vs sellers, as a table
+            info.pack(fill="x", padx=12, pady=(0, 2))
+        if True:                                           # zones (DXY: dollar move), volume, buyers vs sellers
             tb = tk.Frame(card, bg=LINE)
             tb.pack(fill="x", padx=8, pady=(2, 8))
 
@@ -276,7 +276,9 @@ class App:
                               padx=3, pady=1, anchor="w")
                 lb.grid(row=r, column=c, columnspan=span, sticky="nsew", padx=(0, 1), pady=(0, 1))
                 return lb
-            cell(0, 0, "Buy zone", bold=True, span=2); cell(0, 2, "Sell zone", bold=True, span=2)
+            dx = key == "DXYM"
+            cell(0, 0, "Dollar, last hour" if dx else "Buy zone", bold=True, span=2)
+            cell(0, 2, "Gold vs dollar" if dx else "Sell zone", bold=True, span=2)
             cells["buy"] = cell(1, 0, span=2); cells["sell"] = cell(1, 2, span=2)
             cell(2, 0, "Volume", bold=True, span=2); cell(2, 2, "Candle size", bold=True, span=2)
             cells["vol"] = cell(3, 0, span=2); cells["vlt"] = cell(3, 2, span=2)
@@ -569,6 +571,12 @@ class App:
                     v = market_stats.volume_volatility(sym)
                     if v:
                         self.vv[sym] = v
+                if True:                                 # DXY too, for its card's table
+                    v = market_stats.volume_volatility(DXY)
+                    if v:
+                        self.vv[DXY] = v
+                    self.flow[DXY] = {m: market_stats.flow(DXY, m) for m in (1, 5, 15, 60)}
+                for sym in ("XAUUSDm", "BTCUSDm"):
                     self.flow[sym] = {m: market_stats.flow(sym, m) for m in (1, 5, 15, 60)}
             finally:
                 self.vv_busy = False
@@ -724,7 +732,24 @@ class App:
         corr = ("   |   gold-DXY correlation, 2 hours of 5-min bars: %+.2f (%s)"
                 % (self.corr, "moving opposite" if self.corr < -0.3 else "moving together" if self.corr > 0.3
                    else "loosely linked")) if self.corr is not None else ""
-        self.cards["DXYM"]["info"].config(text=read + corr, fg=col)
+        self.cards["DXYM"]["info"].config(text=read, fg=col)
+        c = self.cards["DXYM"]["cells"]
+        c["buy"].config(text="%+.3f%%  %s" % (d, "UP" if d > 0.02 else "DOWN" if d < -0.02 else "flat"),
+                        fg=GREEN if d > 0.02 else RED if d < -0.02 else FG)
+        if self.corr is not None:
+            c["sell"].config(text="%s (%+.2f)" % ("move opposite" if self.corr < -0.3 else "move together"
+                                                  if self.corr > 0.3 else "loose link", self.corr),
+                             fg=GREEN if self.corr < -0.3 else AMBER if self.corr > 0.3 else FG)
+        v = self.vv.get(DXY)
+        if v:
+            for k, x, lab in (("vol", v["volume"], v["vol_label"]), ("vlt", v["volatility"], v["vlt_label"])):
+                c[k].config(text="%.1fx usual  %s" % (x, lab.upper()),
+                            fg=AMBER if lab == "HIGH" else MUTED if lab == "LOW" else FG)
+        fl = self.flow.get(DXY, {})
+        for m in (1, 5, 15, 60):
+            f = fl.get(m)
+            c["f%d" % m].config(text=("%.0f%%" % (100 * f["buy"])) if f else "-",
+                                fg=(GREEN if f["buy"] > 0.5 else RED if f["buy"] < 0.5 else FG) if f else DIM)
 
     # --- current entries ----------------------------------------------------------------------
     def draw_entries(self, now):
