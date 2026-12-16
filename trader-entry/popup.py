@@ -46,6 +46,7 @@ import MetaTrader5 as mt5
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import levels                                       # noqa: E402 - fresh zones and watch entries
+import news                                         # noqa: E402 - US economic calendar
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TRADER = os.path.join(ROOT, "trader")
@@ -154,6 +155,13 @@ class App:
         for key in ("XAUUSDM", "DXYM", "BTCUSDM"):          # gold, its dollar, then bitcoin
             self.cards[key] = self.make_card(key)
 
+        nw = tk.Frame(root, bg=CARD)                     # the next US release, with a countdown
+        nw.pack(fill="x", padx=14, pady=(8, 0))
+        tk.Label(nw, text="US NEWS", font=(F, 10, "bold"), fg=AMBER, bg=CARD, padx=10, pady=6).pack(side="left")
+        self.news_lbl = tk.Label(nw, font=(F, 10), fg=FG, bg=CARD, anchor="w", justify="left", wraplength=700)
+        self.news_lbl.pack(side="left", fill="x")
+        self.events, self.news_at = [], 0.0
+
         sec = tk.Frame(root, bg=BG)
         sec.pack(fill="x", padx=14, pady=(14, 4))
         tk.Label(sec, text="CURRENT ENTRIES", font=(F, 12, "bold"), fg=FG, bg=BG).pack(side="left")
@@ -254,11 +262,41 @@ class App:
         for key, sym in syms.items():
             self.draw_price(key, sym)
         self.draw_dxy()
+        self.draw_news(now)
         self.draw_entries(now)
         if not self.tm_busy and (self.tm_at is None or time.time() - self.tm_at >= TM_EVERY):
             self.tm_busy = True
             threading.Thread(target=self.tm_worker, daemon=True).start()
         self.root.after(REFRESH_MS, self.tick)
+
+    def draw_news(self, now):
+        if time.time() - self.news_at >= 600 and not getattr(self, "news_busy", False):
+            self.news_at, self.news_busy = time.time(), True    # download off the UI thread
+
+            def load():
+                try:
+                    self.events = news.upcoming(dt.datetime.now(UTC))
+                finally:
+                    self.news_busy = False
+            threading.Thread(target=load, daemon=True).start()
+        evs = [e for e in self.events if e[0] >= now - dt.timedelta(minutes=news.AFTER)]
+        if not evs:
+            self.news_lbl.config(text="no US releases left this week", fg=MUTED)
+            return
+        parts = []
+        for t, imp, title, fc, prev in evs[:3]:
+            mins = (t - now).total_seconds() / 60
+            when = ("in %dh %02dm" % divmod(int(mins), 60)) if mins >= 0 else ("%d min ago" % -mins)
+            parts.append("%s %s  %s New York (%s)%s" % ("\u25cf" if imp == "High" else "\u25cb", title,
+                         ny(t).strftime("%a %I:%M %p"), when, ("  f %s / p %s" % (fc, prev)) if fc or prev else ""))
+        hot = news.news_time(now, evs)
+        self.news_lbl.config(text="\n".join(parts), fg=RED if hot else FG)
+        t, imp, title = evs[0][:3]
+        mins = (t - now).total_seconds() / 60
+        if imp == "High" and 0 < mins <= 15:
+            self.once("news %s %s" % (title, t.isoformat()), "US NEWS in %d min" % mins,
+                      "%s at %s New York.\nGold and bitcoin can jump past a stop in seconds."
+                      % (title, ny(t).strftime("%I:%M %p")))
 
     def draw_price(self, key, sym):
         card = self.cards.get(key)
@@ -343,6 +381,8 @@ class App:
             r_now = (((px - entry) if side == "buy" else (entry - px)) / risk) if px and risk > 0 else None
             tm = self.tm.get(key, {})
             status = e.get("status", "?").upper()
+            if news.news_time(now, self.events):           # a high-impact US release is close
+                status += "  \u26a0 NEWS"
             if e.get("trend") and status != "OPEN":          # with or against the 1-hour trend
                 status += "  \u2714 trend" if e["trend"] == "with" else "  \u2716 trend"
             vals = [label, status, "%.2f" % entry, "%.2f" % stop,
