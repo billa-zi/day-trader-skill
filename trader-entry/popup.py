@@ -206,6 +206,7 @@ class App:
         self.vv, self.vv_at, self.vv_state, self.vv_alert_at = {}, 0.0, {}, {}
         self.flow, self.flow_alert_at = {}, {}             # sym -> (15-minute flow, 1-hour flow)
         self.reactions = {}                              # (hour, minute) -> {sym: news_reaction}
+        self.release_rx = {}                             # report name -> {sym: release_reaction}
         self.seen_signals = self.count_signals()
         self.fired = {}
         self.ok = mt5.initialize()
@@ -299,6 +300,13 @@ class App:
             def load():
                 try:
                     self.events = news.upcoming(dt.datetime.now(UTC))
+                    cal = news.mt5_calendar()
+                    if cal and self.ok:                  # each report's own past releases (MT5 calendar)
+                        for t, imp, title, fc, prev in self.events[:6]:
+                            if title not in self.release_rx:
+                                rel = news.past_releases(title, t, cal)[-24:]
+                                self.release_rx[title] = {sym: market_stats.release_reaction(sym, rel)
+                                                          for sym in ("XAUUSDm", "BTCUSDm")}
                     for t in {ny(e[0]).replace(second=0, microsecond=0) for e in self.events}:
                         k = (t.hour, t.minute - t.minute % 5)
                         if k not in self.reactions and self.ok:
@@ -317,6 +325,22 @@ class App:
             when = ("in %dh %02dm" % divmod(int(mins), 60)) if mins >= 0 else ("%d min ago" % -mins)
             parts.append("%s %s  %s New York (%s)%s" % ("\u25cf" if imp == "High" else "\u25cb", title,
                          ny(t).strftime("%a %I:%M %p"), when, ("  f %s / p %s" % (fc, prev)) if fc or prev else ""))
+            rel = self.release_rx.get(title, {})
+            if any(rel.values()):                        # this report's own record
+                bits = []
+                for sym, nm, f in (("XAUUSDm", "gold", "$%.1f"), ("BTCUSDm", "btc", "$%.0f")):
+                    r = rel.get(sym)
+                    if not r:
+                        continue
+                    extra = ""
+                    if r["beat_up"] is not None and r["miss_up"] is not None:
+                        extra = " [beat forecast \u25b2%.0f%% of %d, missed \u25b2%.0f%% of %d]" % (
+                            100 * r["beat_up"], r["beat_n"], 100 * r["miss_up"], r["miss_n"])
+                    bits.append("%s \u25b2%.0f%% \u25bc%.0f%% (~%s)%s" % (nm, 100 * r["up"], 100 * r["down"],
+                                                                     f % r["median"], extra))
+                parts.append("      this report, next 30 min, last %d releases:  %s"
+                             % (max(r["n"] for r in rel.values() if r), "   ".join(bits)))
+                continue
             n = ny(t)
             rx = self.reactions.get((n.hour, n.minute - n.minute % 5), {})
             bits = []

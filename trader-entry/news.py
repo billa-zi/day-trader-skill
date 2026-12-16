@@ -21,6 +21,8 @@ import urllib.request
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CACHE = os.path.join(ROOT, "trader", "calendar.json")
 URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
+# MT5's own economic calendar, written every hour by the CalendarExport service (mt5/CalendarExport.mq5)
+MT5_CAL = os.path.join(os.environ.get("APPDATA", ""), "MetaQuotes", "Terminal", "Common", "Files", "calendar_usd.csv")
 REFETCH = 3600                     # seconds between downloads
 BEFORE, AFTER = 30, 15             # minutes around a high-impact event that count as "news time"
 
@@ -82,10 +84,44 @@ def us_events(data, impacts=("High", "Medium")):
     return sorted(out)
 
 
+def mt5_calendar(max_age_h=6):
+    """MT5's calendar: [(utc time, impact, name, actual, forecast, previous)] oldest first, or None when
+    the CalendarExport service has not written it in the last max_age_h hours."""
+    import csv
+    try:
+        if time.time() - os.path.getmtime(MT5_CAL) > max_age_h * 3600:
+            return None
+        out = []
+        with open(MT5_CAL, encoding="latin-1", newline="") as fh:
+            for r in csv.DictReader(fh):
+                t = dt.datetime.strptime(r["time_server"], "%Y.%m.%d %H:%M").replace(tzinfo=dt.timezone.utc)
+                t -= dt.timedelta(seconds=int(r.get("server_offset") or 0))      # server time -> UTC
+                num = lambda k: float(r[k]) if r.get(k) not in (None, "") else None   # noqa: E731
+                out.append((t, r["importance"], r["event"], num("actual"), num("forecast"), num("previous")))
+        return sorted(out)
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def fmt(x):
+    return "" if x is None else ("%g" % x)
+
+
 def upcoming(now, data=None):
-    """US events from AFTER minutes ago on; the first is the next (or the one just out)."""
+    """US events from AFTER minutes ago on; the first is the next (or the one just out). From MT5's own
+    calendar when the CalendarExport service runs, else from the weekly web feed."""
+    cal = mt5_calendar() if data is None else None
+    if cal:
+        return [(t, imp, name, fmt(fc), fmt(prev)) for t, imp, name, act, fc, prev in cal
+                if t >= now - dt.timedelta(minutes=AFTER) and t <= now + dt.timedelta(days=7)]
     data = fetch() if data is None else data
     return [e for e in us_events(data) if e[0] >= now - dt.timedelta(minutes=AFTER)]
+
+
+def past_releases(name, before, cal=None):
+    """Earlier releases of the same report in MT5's calendar: [(utc time, actual, forecast)]."""
+    cal = cal if cal is not None else (mt5_calendar() or [])
+    return [(t, act, fc) for t, imp, n, act, fc, prev in cal if n == name and t < before and act is not None]
 
 
 def news_time(now, events):

@@ -90,6 +90,28 @@ def flow(sym, minutes=15):
     return {"buy": up / (up + dn), "sell": dn / (up + dn), "buy_ticks": up, "sell_ticks": dn}
 
 
+def release_reaction(sym, releases, span_min=30):
+    """How sym moved in the span_min minutes after each past release of one report.
+    releases: [(utc time, actual, forecast)]. Returns {'up', 'down', 'median', 'n', 'beat_up', 'beat_n',
+    'miss_up', 'miss_n'} (beat = actual above forecast) or None with under 4 usable releases."""
+    moves = []
+    for t, act, fc in releases:
+        r = mt5.copy_rates_range(sym, mt5.TIMEFRAME_M5, t - dt.timedelta(minutes=1),
+                                 t + dt.timedelta(minutes=span_min - 1))
+        if r is None or len(r) < 2:
+            continue
+        mv = float(r[-1]["close"]) - float(r[0]["open"])
+        moves.append((mv, None if act is None or fc is None or act == fc else act > fc))
+    if len(moves) < 4:
+        return None
+    beat = [m for m, b in moves if b is True]
+    miss = [m for m, b in moves if b is False]
+    return {"up": sum(m > 0 for m, _ in moves) / len(moves), "down": sum(m < 0 for m, _ in moves) / len(moves),
+            "median": statistics.median(abs(m) for m, _ in moves), "n": len(moves),
+            "beat_up": (sum(m > 0 for m in beat) / len(beat)) if beat else None, "beat_n": len(beat),
+            "miss_up": (sum(m > 0 for m in miss) / len(miss)) if miss else None, "miss_n": len(miss)}
+
+
 def heatmap(sym, days=40):
     """{(weekday, hour): (avg range, up share, bars)} in New York time."""
     cells = {}
