@@ -29,6 +29,9 @@ import MetaTrader5 as mt5
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TRADER = os.path.join(ROOT, "trader")
 SYMBOLS = ("XAUUSDm", "BTCUSDm")
+# out by this New York time, inside each market's own day: gold's Exness day ends at 17:00 New York,
+# bitcoin never closes (the time machine replays it midnight to midnight)
+FLAT_BY = {"XAUUSDm": "16:55", "BTCUSDm": "23:55"}
 STICK = 1.0          # a level within this many 5-minute ATRs of the old one is the same level
 
 
@@ -118,11 +121,11 @@ def compute(sym):
                  "s_zlo": szlo, "s_zhi": szhi, "s_ceiling": round(res, 2), "s_stop": sstop,
                  "up15": round(res, 2), "dn15": round(zlo, 2), "dn60": None},
         "buy": {"side": "buy", "status": "watch", "entry": zhi, "stop": stop,
-                "targets": [round(zhi + risk, 2), round(zhi + 2 * risk, 2)], "flat_by": "15:55",
+                "targets": [round(zhi + risk, 2), round(zhi + 2 * risk, 2)], "flat_by": FLAT_BY[sym],
                 "trend": "with" if trend == "up" else "against",
                 "note": "auto: bullish close in %.2f-%.2f (support %.2f)" % (zlo, zhi, sup)},
         "sell": {"side": "sell", "status": "watch", "entry": szlo, "stop": sstop,
-                 "targets": [round(szlo - srisk, 2), round(szlo - 2 * srisk, 2)], "flat_by": "15:55",
+                 "targets": [round(szlo - srisk, 2), round(szlo - 2 * srisk, 2)], "flat_by": FLAT_BY[sym],
                  "trend": "with" if trend == "down" else "against",
                  "note": "auto: bearish close in %.2f-%.2f (resistance %.2f)" % (szlo, szhi, res)},
     }
