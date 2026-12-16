@@ -482,8 +482,15 @@ class App:
                     cells.append("%.0f%% of times, ~+%s" % (100 * r["up"], f % r["up_size"]))
                     cells.append("%.0f%% of times, ~-%s" % (100 * r["down"], f % r["down_size"]))
                     if sym == "XAUUSDm":                  # what gold did when the figure came out high / low
-                        cells.append(("gold UP %.0f%%" % (100 * r["beat_up"])) if r["beat_up"] is not None else "-")
-                        cells.append(("gold UP %.0f%%" % (100 * r["miss_up"])) if r["miss_up"] is not None else "-")
+                        for share in (r["beat_up"], r["miss_up"]):
+                            if share is None:
+                                cells.append("-")
+                            elif share > 0.5:
+                                cells.append("gold mostly UP (%.0f%%)" % (100 * share))
+                            elif share < 0.5:
+                                cells.append("gold mostly DOWN (%.0f%%)" % (100 * (1 - share)))
+                            else:
+                                cells.append("50 / 50")
                 else:
                     cells += ["no record", "no record"] + (["-", "-"] if sym == "XAUUSDm" else [])
             rows.append((cells, news.news_time(now, [(t, imp, title, fc, prev)]) is not None))
@@ -504,8 +511,8 @@ class App:
         for r, (cells, hot) in enumerate(rows, start=1):
             for c, v in enumerate(cells):
                 up = None
-                if c in (7, 8) and "UP" in v:              # gold up more often than not: green, else red
-                    up = int(v.split()[-1].rstrip("%")) > 50
+                if c in (7, 8):                            # the word says the direction; the colour follows it
+                    up = True if "UP" in v else False if "DOWN" in v else None
                 col = GREEN if c in (5, 9) or up is True else RED if c in (6, 10) or up is False else FG
                 tk.Label(self.news_tbl, text=v, font=(F, 8, "bold" if c == 2 else "normal"),
                          fg=AMBER if hot and c < 5 else col, bg=CARD, padx=4, pady=2,
