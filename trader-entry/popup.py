@@ -168,7 +168,7 @@ class App:
         nh = tk.Frame(root, bg=BG)                       # high-impact US releases, as a table
         nh.pack(fill="x", padx=14, pady=(8, 2))
         tk.Label(nh, text="US NEWS (high impact)", font=(F, 10, "bold"), fg=AMBER, bg=BG).pack(side="left")
-        tk.Label(nh, text="gold / btc in the 30 min after each past release (MT5 calendar)", font=(F, 7),
+        tk.Label(nh, text="what happened in the 30 minutes after this report came out before (MT5 calendar)", font=(F, 7),
                  fg=MUTED, bg=BG).pack(side="right")
         self.news_tbl = tk.Frame(root, bg=LINE)
         self.news_tbl.pack(fill="x", padx=14)
@@ -183,8 +183,8 @@ class App:
 
         self.table = tk.Frame(root, bg=LINE)
         self.table.pack(fill="x", padx=14)
-        heads = ["", "status", "given", "entry", "stop", "Target 1", "Target 2", "now", "P/L x risk",
-                 "WIN T1", "WIN T2", "LOSS", "neither"]
+        heads = ["", "status", "given", "entry", "stop", "Target 1", "Target 2", "price now", "profit now",
+                 "Target 1 first", "Target 2 first", "Stop first", "nothing hit"]
         for c, h in enumerate(heads):
             tk.Label(self.table, text=h, font=(F, 8, "bold"), fg=DIM, bg=CARD2, padx=5, pady=3,
                      anchor="w").grid(row=0, column=c, sticky="nsew", padx=(0, 1), pady=(0, 1))
@@ -200,10 +200,10 @@ class App:
             self.cells[key] = row
 
         self.tm_note = tk.Label(root, font=(F, 7), fg=MUTED, bg=BG, anchor="w", justify="left", wraplength=800,
-                                text="Odds: 10,000 replays to flat-by, from the live price (open) or the entry "
-                                     "(watch). Target 1 = as far from the entry as the stop, Target 2 = twice that. "
-                                     "WIN = that target hit first, LOSS = stop hit first (for Target 2), "
-                                     "neither = still open at flat-by. Every NEW SETUP is replayed before it pops up.")
+                                text="HOW TO READ: the computer played the rest of today 10,000 times. 'Target 1 first' = how often the "
+                                     "price reached Target 1 before the stop (you win). 'Stop first' = how often the stop came "
+                                     "first (you lose). 'nothing hit' = neither by the end of the day. Green = good for this "
+                                     "trade, red = bad. Target 2 is twice as far as Target 1, so it wins less often.")
         self.tm_note.pack(fill="x", padx=14, pady=(6, 0))
         self.signal = tk.Label(root, font=(F, 9), fg=GREEN, bg=BG, anchor="w", justify="left", wraplength=800)
         self.signal.pack(fill="x", padx=14, pady=(6, 2))
@@ -249,7 +249,7 @@ class App:
         outer = tk.Frame(parent, bg=ACCENT[key])
         outer.pack(side="left", fill="both", expand=True, padx=3)
         card = tk.Frame(outer, bg=CARD)
-        card.pack(fill="x", padx=(4, 0))                   # a coloured strip down the left edge
+        card.pack(fill="both", expand=True, padx=(4, 0))   # a coloured strip down the left edge only
         top = tk.Frame(card, bg=CARD)
         top.pack(fill="x", padx=12, pady=(8, 0))
         tk.Label(top, text=NAMES[key], font=(F, 9, "bold"), fg=ACCENT[key], bg=CARD).pack(side="left")
@@ -264,8 +264,29 @@ class App:
         side = tk.Label(mid, font=(F, 7), fg=DIM, bg=CARD, justify="left")
         side.pack(side="left", padx=12)
         info = tk.Label(card, font=(F, 8), fg=DIM, bg=CARD, anchor="w", justify="left", wraplength=270)
-        info.pack(fill="x", padx=12, pady=(0, 8))
-        return {"price": price, "arrow": arrow, "side": side, "chip": chip, "info": info}
+        cells = {}
+        if key == "DXYM":
+            info.pack(fill="x", padx=12, pady=(0, 8))
+        else:                                              # zones, volume and buyers vs sellers, as a table
+            tb = tk.Frame(card, bg=LINE)
+            tb.pack(fill="x", padx=8, pady=(2, 8))
+
+            def cell(r, c, text="", fg=DIM, bold=False, span=1):
+                lb = tk.Label(tb, text=text, font=(F, 7, "bold" if bold else "normal"), fg=fg, bg=CARD2 if bold else CARD,
+                              padx=3, pady=1, anchor="w")
+                lb.grid(row=r, column=c, columnspan=span, sticky="nsew", padx=(0, 1), pady=(0, 1))
+                return lb
+            cell(0, 0, "Buy zone", bold=True, span=2); cell(0, 2, "Sell zone", bold=True, span=2)
+            cells["buy"] = cell(1, 0, span=2); cells["sell"] = cell(1, 2, span=2)
+            cell(2, 0, "Volume", bold=True, span=2); cell(2, 2, "Candle size", bold=True, span=2)
+            cells["vol"] = cell(3, 0, span=2); cells["vlt"] = cell(3, 2, span=2)
+            cell(4, 0, "Buyers  1 min", bold=True); cell(4, 1, "5 min", bold=True)
+            cell(4, 2, "15 min", bold=True); cell(4, 3, "1 hour", bold=True)
+            for i, m in enumerate((1, 5, 15, 60)):
+                cells["f%d" % m] = cell(5, i)
+            for c in range(4):
+                tb.grid_columnconfigure(c, weight=1)
+        return {"price": price, "arrow": arrow, "side": side, "chip": chip, "info": info, "cells": cells}
 
     # --- alerts -----------------------------------------------------------------------------
     def count_signals(self):
@@ -458,12 +479,13 @@ class App:
             for sym, f in (("XAUUSDm", "$%.1f"), ("BTCUSDm", "$%.0f")):
                 r = rel.get(sym)
                 if r:
-                    cells.append("\u25b2%.0f%% up to +%s   \u25bc%.0f%% down to -%s" % (
-                        100 * r["up"], f % r["up_size"], 100 * r["down"], f % r["down_size"]))
-                    cells.append(("beat \u25b2%.0f%%  miss \u25b2%.0f%%" % (100 * r["beat_up"], 100 * r["miss_up"]))
-                                 if r["beat_up"] is not None and r["miss_up"] is not None else "-")
+                    cells.append("%.0f%% of times, ~+%s" % (100 * r["up"], f % r["up_size"]))
+                    cells.append("%.0f%% of times, ~-%s" % (100 * r["down"], f % r["down_size"]))
+                    if sym == "XAUUSDm":                  # what gold did when the figure came out high / low
+                        cells.append(("gold UP %.0f%%" % (100 * r["beat_up"])) if r["beat_up"] is not None else "-")
+                        cells.append(("gold UP %.0f%%" % (100 * r["miss_up"])) if r["miss_up"] is not None else "-")
                 else:
-                    cells += ["no record yet", "-"]
+                    cells += ["no record", "no record"] + (["-", "-"] if sym == "XAUUSDm" else [])
             rows.append((cells, news.news_time(now, [(t, imp, title, fc, prev)]) is not None))
         key = repr(rows)
         if key == self.news_key:                         # rebuild only when something changed
@@ -471,18 +493,22 @@ class App:
         self.news_key = key
         for w in self.news_tbl.winfo_children():
             w.destroy()
-        heads = ["New York", "when", "report", "forecast", "previous", "GOLD next 30 min", "gold if",
-                 "BTC next 30 min", "btc if"]
+        heads = ["New York", "when", "report", "forecast", "previous", "GOLD went UP", "GOLD went DOWN",
+                 "number ABOVE forecast", "number BELOW forecast", "BTC went UP", "BTC went DOWN"]
         for c, h in enumerate(heads):
             tk.Label(self.news_tbl, text=h, font=(F, 7, "bold"), fg=DIM, bg=CARD2, padx=4, pady=2,
                      anchor="w").grid(row=0, column=c, sticky="nsew", padx=(0, 1), pady=(0, 1))
         if not rows:
             tk.Label(self.news_tbl, text="no high-impact US release in the next 7 days", font=(F, 8), fg=MUTED,
-                     bg=CARD, padx=4, pady=2, anchor="w").grid(row=1, column=0, columnspan=9, sticky="nsew")
+                     bg=CARD, padx=4, pady=2, anchor="w").grid(row=1, column=0, columnspan=11, sticky="nsew")
         for r, (cells, hot) in enumerate(rows, start=1):
             for c, v in enumerate(cells):
+                up = None
+                if c in (7, 8) and "UP" in v:              # gold up more often than not: green, else red
+                    up = int(v.split()[-1].rstrip("%")) > 50
+                col = GREEN if c in (5, 9) or up is True else RED if c in (6, 10) or up is False else FG
                 tk.Label(self.news_tbl, text=v, font=(F, 8, "bold" if c == 2 else "normal"),
-                         fg=RED if hot else (GREEN if c in (5, 7) else FG), bg=CARD, padx=4, pady=2,
+                         fg=AMBER if hot and c < 5 else col, bg=CARD, padx=4, pady=2,
                          anchor="w").grid(row=r, column=c, sticky="nsew", padx=(0, 1), pady=(0, 1))
 
     def draw_price(self, key, sym):
@@ -511,16 +537,18 @@ class App:
         if key != "DXYM":
             z = self.zones.get(sym, {})
             v = self.vv.get(sym)
-            vtxt = ("volume %.1fx (%s, %d ticks)   volatility %.1fx (%s)"
-                    % (v["volume"], v["vol_label"], v["ticks"], v["volatility"], v["vlt_label"])) if v else ""
-            f15, f60 = self.flow.get(sym, (None, None))
-            if f15 and f60:
-                vtxt += "   flow: 15m buy %.0f%% / sell %.0f%%,  1h buy %.0f%% / sell %.0f%%" % (
-                    100 * f15["buy"], 100 * f15["sell"], 100 * f60["buy"], 100 * f60["sell"])
-            ztxt = ("buy zone %s - %s" % (z["zlo"], z["zhi"]) if z else "") + (
-                ("   sell zone %s - %s" % (z["s_zlo"], z["s_zhi"])) if z.get("s_zlo") else "")
-            card["info"].config(text=ztxt + ("\n" + vtxt if vtxt else ""),
-                                fg=AMBER if v and "HIGH" in (v["vol_label"], v["vlt_label"]) else DIM)
+            c = card["cells"]
+            c["buy"].config(text=("%s - %s" % (z["zlo"], z["zhi"])) if z else "-", fg=GREEN)
+            c["sell"].config(text=("%s - %s" % (z["s_zlo"], z["s_zhi"])) if z.get("s_zlo") else "-", fg=RED)
+            if v:
+                for k, x, lab in (("vol", v["volume"], v["vol_label"]), ("vlt", v["volatility"], v["vlt_label"])):
+                    c[k].config(text="%.1fx usual  %s" % (x, lab.upper()),
+                                fg=AMBER if lab == "HIGH" else MUTED if lab == "LOW" else FG)
+            fl = self.flow.get(sym, {})
+            for m in (1, 5, 15, 60):
+                f = fl.get(m)
+                c["f%d" % m].config(text=("%.0f%%" % (100 * f["buy"])) if f else "-",
+                                    fg=(GREEN if f["buy"] > 0.5 else RED if f["buy"] < 0.5 else FG) if f else DIM)
 
     def update_vv(self):
         """Volume and volatility against the same time of day, every 30 s, off the UI thread."""
@@ -534,13 +562,14 @@ class App:
                     v = market_stats.volume_volatility(sym)
                     if v:
                         self.vv[sym] = v
-                    self.flow[sym] = (market_stats.flow(sym, 15), market_stats.flow(sym, 60))
+                    self.flow[sym] = {m: market_stats.flow(sym, m) for m in (1, 5, 15, 60)}
             finally:
                 self.vv_busy = False
         threading.Thread(target=load, daemon=True).start()
 
     def flow_text(self, sym):
-        f15, f60 = self.flow.get(sym, (None, None))
+        fl = self.flow.get(sym, {})
+        f15, f60 = fl.get(15), fl.get(60)
         if not (f15 and f60):
             return ""
         return ("flow (tick volume in up vs down 1-min candles):\n  last 15 min  buy %.0f%%  sell %.0f%%\n"
@@ -550,7 +579,8 @@ class App:
     def check_vv(self):
         """A popup when a symbol's volume or volatility turns HIGH or LOW (at most every 30 min each),
         and when the last 15 minutes' flow is 70% or more on one side."""
-        for sym, (f15, _) in list(self.flow.items()):
+        for sym, fl in list(self.flow.items()):
+            f15 = fl.get(15)
             v = self.vv.get(sym)
             if not f15 or (v and v["vol_label"] == "LOW") or max(f15["buy"], f15["sell"]) < 0.70:
                 continue
@@ -726,7 +756,7 @@ class App:
                     pass
             vals = [label, status, given, "%.2f" % entry, "%.2f" % stop,
                     "%.2f" % t1 if t1 else "-", "%.2f" % t2 if t2 else "-",
-                    "%.2f" % px if px else "--", "%+.2fx" % r_now if r_now is not None else "--",
+                    "%.2f" % px if px else "--", ("%+.1f x risk" % r_now) if r_now is not None else "--",
                     tm.get("t1", "..."), tm.get("t2", "..."), tm.get("stop", "..."), tm.get("neither", "...")]
             for lbl, v in zip(row, vals):
                 lbl.config(text=v, fg=FG)
