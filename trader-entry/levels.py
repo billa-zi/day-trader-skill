@@ -119,7 +119,7 @@ def compute(sym):
         "atr5": round(a5, 2),
         "zone": {"zlo": zlo, "zhi": zhi, "floor": round(sup, 2), "stop": stop,
                  "s_zlo": szlo, "s_zhi": szhi, "s_ceiling": round(res, 2), "s_stop": sstop,
-                 "up15": round(res, 2), "dn15": round(zlo, 2), "dn60": None},
+                 "up15": round(res, 2), "dn15": round(zlo, 2), "dn60": None, "trend": trend},
         "buy": {"side": "buy", "status": "watch", "entry": zhi, "stop": stop,
                 "targets": [round(zhi + risk, 2), round(zhi + 2 * risk, 2)], "flat_by": FLAT_BY[sym],
                 "trend": "with" if trend == "up" else "against",

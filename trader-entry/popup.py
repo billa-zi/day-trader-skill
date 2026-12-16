@@ -47,6 +47,7 @@ import MetaTrader5 as mt5
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import levels                                       # noqa: E402 - fresh zones and watch entries
 import news                                         # noqa: E402 - US economic calendar
+import live                                         # noqa: E402 - the 5-second setup watch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TRADER = os.path.join(ROOT, "trader")
@@ -201,7 +202,20 @@ class App:
         self.ok = mt5.initialize()
         if self.ok:
             mt5.symbol_select(DXY, True)
+        threading.Thread(target=self.watch_loop, daemon=True).start()
         self.tick()
+
+    def watch_loop(self):
+        """The setup watch (live.py), every 5 seconds, for as long as the window is open."""
+        w = live.Watcher()
+        w.say("live watch started inside the trade window")
+        while True:
+            try:
+                if self.ok:
+                    w.step()
+            except Exception as exc:                    # noqa: BLE001 - log it, keep watching
+                w.say("watch error: %s" % exc)
+            time.sleep(5)
 
     def make_card(self, key):
         outer = tk.Frame(self.root, bg=ACCENT[key])
@@ -505,8 +519,10 @@ class App:
             what = "SELL at resistance" if s.get("side") == "sell" else "pullback BUY"
             self.alert("NEW %s SETUP %s" % (s.get("side", "buy").upper(), s["symbol"]),
                        "%s %s (%s bar UTC)\nentry %.2f\nstop %.2f\ntarget %.2f (2R)\n\n"
-                       "Signal only: nothing was placed." % (s["symbol"], what, s["bar"], s["entry"], s["stop"],
-                                                             s["target_2r"]))
+                       "%s%sSignal only: nothing was placed." % (s["symbol"], what, s["bar"], s["entry"], s["stop"],
+                                                                 s["target_2r"],
+                       {True: "WITH the 1-hour trend\n", False: "AGAINST the 1-hour trend\n"}.get(s.get("trend"), ""),
+                       ("US NEWS close: %s\n" % s["news"]) if s.get("news") else ""))
         self.seen_signals = len(rows)
 
 
