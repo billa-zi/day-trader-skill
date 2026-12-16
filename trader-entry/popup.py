@@ -90,6 +90,7 @@ def ny(now):
     return now + dt.timedelta(hours=ny_offset(now))
 
 
+REOPEN = {"XAUUSDM": 18 * 60}   # New York minute a market's next day starts (others: midnight)
 ROWS = ("XAUUSDM", "XAUUSDM:SELL", "BTCUSDM", "BTCUSDM:SELL")   # gold buy, gold sell, bitcoin buy, sell
 
 
@@ -602,8 +603,10 @@ class App:
                 entry_time = ny(closes).strftime("%I:%M %p").lstrip("0")
                 until = e.get("flat_by", "15:55")
                 hh, mm = map(int, until.split(":"))
-                if ny(closes).hour * 60 + ny(closes).minute >= hh * 60 + mm:
-                    res.update(t1="session", t2="over")
+                now_min = ny(closes).hour * 60 + ny(closes).minute
+                reopen = REOPEN.get(sym.upper(), 24 * 60)   # gold's next day starts at 18:00 New York
+                if hh * 60 + mm <= now_min < reopen:
+                    res.update(t1="market", t2="break")       # between flat-by and the next session
                     continue
                 stop = float(e["stop"])
                 start = float(e["entry"])
