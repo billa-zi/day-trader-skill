@@ -172,7 +172,7 @@ class App:
         self.table = tk.Frame(root, bg=LINE)
         self.table.pack(fill="x", padx=14)
         heads = ["", "status", "entry", "stop", "1R", "2R", "now", "R",
-                 "1R first", "2R first", "stop first", "neither"]
+                 "WIN 1R", "WIN 2R", "LOSS", "neither"]
         for c, h in enumerate(heads):
             tk.Label(self.table, text=h, font=(F, 9, "bold"), fg=DIM, bg=CARD2, padx=8, pady=6,
                      anchor="w").grid(row=0, column=c, sticky="nsew", padx=(0, 1), pady=(0, 1))
@@ -189,7 +189,8 @@ class App:
 
         self.tm_note = tk.Label(root, font=(F, 9), fg=MUTED, bg=BG, anchor="w", justify="left", wraplength=800,
                                 text="Odds: 10,000 replays to flat-by, from the live price (open) or the entry "
-                                     "(watch). 'stop first' and 'neither' are for the 2R target.")
+                                     "(watch). WIN = target hit first, LOSS = stop hit first (for 2R), "
+                                     "neither = still open at flat-by. Every NEW SETUP is replayed before it pops up.")
         self.tm_note.pack(fill="x", padx=14, pady=(6, 0))
         self.signal = tk.Label(root, font=(F, 10), fg=GREEN, bg=BG, anchor="w", justify="left", wraplength=800)
         self.signal.pack(fill="x", padx=14, pady=(6, 12))
@@ -512,17 +513,27 @@ class App:
             return
         if rows:
             s = rows[-1]
-            self.signal.config(text="Last setup  •  %s %s  %s bar UTC  •  entry %.2f  stop %.2f  target %.2f"
+            self.signal.config(text="Last setup  •  %s %s  %s bar UTC  •  entry %.2f  stop %.2f  target %.2f%s"
                                % (s["symbol"], s.get("side", "buy").upper(), s["bar"], s["entry"], s["stop"],
-                                  s["target_2r"]))
+                                  s["target_2r"],
+                                  ("  •  WIN %.0f%% / LOSS %.0f%%" % (100 * s["win_2r"], 100 * s["loss"]))
+                                  if s.get("win_2r") is not None else ""))
         for s in rows[self.seen_signals:]:
             what = "SELL at resistance" if s.get("side") == "sell" else "pullback BUY"
+            if s.get("win_2r") is not None:          # the time machine ran before the setup was reported
+                odds = ("10,000 replays to flat-by:\n  WIN  1R first  %.0f%%\n  WIN  2R first  %.0f%%\n"
+                        "  LOSS stop first %.0f%%\n  neither        %.0f%%\n\n"
+                        % (100 * (s.get("win_1r") or 0), 100 * s["win_2r"], 100 * s["loss"], 100 * s["neither"]))
+            elif s.get("tm_error"):
+                odds = "time machine could not run: %s\n\n" % s["tm_error"]
+            else:
+                odds = ""
             self.alert("NEW %s SETUP %s" % (s.get("side", "buy").upper(), s["symbol"]),
                        "%s %s (%s bar UTC)\nentry %.2f\nstop %.2f\ntarget %.2f (2R)\n\n"
-                       "%s%sSignal only: nothing was placed." % (s["symbol"], what, s["bar"], s["entry"], s["stop"],
+                       "%s%s%sSignal only: nothing was placed." % (s["symbol"], what, s["bar"], s["entry"], s["stop"],
                                                                  s["target_2r"],
                        {True: "WITH the 1-hour trend\n", False: "AGAINST the 1-hour trend\n"}.get(s.get("trend"), ""),
-                       ("US NEWS close: %s\n" % s["news"]) if s.get("news") else ""))
+                       ("US NEWS close: %s\n" % s["news"]) if s.get("news") else "", odds))
         self.seen_signals = len(rows)
 
 
