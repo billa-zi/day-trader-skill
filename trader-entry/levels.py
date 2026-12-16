@@ -117,6 +117,7 @@ def compute(sym):
     return {
         "price": round(px, 2), "support": round(sup, 2), "resistance": round(res, 2), "trend": trend,
         "atr5": round(a5, 2),
+        "below": [round(z[0], 2) for z in below], "above": [round(z[0], 2) for z in above],
         "zone": {"zlo": zlo, "zhi": zhi, "floor": round(sup, 2), "stop": stop,
                  "s_zlo": szlo, "s_zhi": szhi, "s_ceiling": round(res, 2), "s_stop": sstop,
                  "up15": round(res, 2), "dn15": round(zlo, 2), "dn60": None, "trend": trend},
@@ -152,12 +153,19 @@ def update(write=False):
             old, z, keep = zf.get(sym, {}), lv["zone"], STICK * lv["atr5"]
             # a zone stays put while its level is the same S/R (within STICK 5-minute ATRs), so it
             # does not drift with every bar's ATR, and the one-setup-per-visit rule keeps working
-            if old.get("floor") is not None and abs(old["floor"] - z["floor"]) <= keep:
+            # ...and also while the old level is still one of the S/R levels on its side of the price:
+            # two levels of about equal strength must not take turns every minute
+            def alive(level, side):
+                return level is not None and any(abs(level - x) <= keep for x in lv[side])
+            if old.get("floor") is not None and (abs(old["floor"] - z["floor"]) <= keep
+                                                 or (alive(old["floor"], "below") and old["floor"] < lv["price"])):
                 for k in ("zlo", "zhi", "floor", "stop", "dn15"):
                     z[k] = old[k]
                 lv["buy"] = dict(lv["buy"], entry=old["zhi"], stop=old["stop"],
                                  targets=[round(old["zhi"] + (old["zhi"] - old["stop"]) * r, 2) for r in (1, 2)])
-            if old.get("s_ceiling") is not None and abs(old["s_ceiling"] - z["s_ceiling"]) <= keep:
+            if old.get("s_ceiling") is not None and (abs(old["s_ceiling"] - z["s_ceiling"]) <= keep
+                                                     or (alive(old["s_ceiling"], "above")
+                                                         and old["s_ceiling"] > lv["price"])):
                 for k in ("s_zlo", "s_zhi", "s_ceiling", "s_stop", "up15"):
                     z[k] = old[k]
                 lv["sell"] = dict(lv["sell"], entry=old["s_zlo"], stop=old["s_stop"],

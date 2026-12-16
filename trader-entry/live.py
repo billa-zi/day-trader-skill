@@ -154,6 +154,20 @@ class Watcher:
                     "" if with_trend is None else ", WITH the 1h trend" if with_trend else ", AGAINST the 1h trend",
                     ", US NEWS: %s" % hot if hot else ""))
 
+    def reported(self, sym, side, zlo, zhi, stop):
+        """Was this zone's setup already reported in the last 3 hours (say, before a restart)? Then the
+        watch starts disarmed for it, as if it had never stopped: one setup per visit to a zone."""
+        if zlo is None:
+            return False
+        try:
+            with open(SIGNALS, encoding="utf-8") as fh:
+                rows = [json.loads(x) for x in fh if x.strip()][-50:]
+        except (OSError, ValueError):
+            return False
+        cut = (dt.datetime.now(UTC) - dt.timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return any(r.get("symbol") == sym and r.get("side", "buy") == side and r.get("at", "") >= cut
+                   and r.get("stop") == stop for r in rows)
+
     def reload(self):
         try:
             with open(self.zones_path, encoding="utf-8") as fh:
@@ -165,7 +179,9 @@ class Watcher:
             if s not in self.state:
                 b = closed(s, mt5.TIMEFRAME_M5, 3, 300)        # don't re-announce a bar already closed
                 self.state[s] = {"bar": b[-1]["time"] if len(b) else None, "inzone": False, "flags": set(),
-                                 "armed": True, "s_armed": True}
+                                 "armed": not self.reported(s, "buy", c.get("zlo"), c.get("zhi"), c.get("stop")),
+                                 "s_armed": not self.reported(s, "sell", c.get("s_zlo"), c.get("s_zhi"),
+                                                              c.get("s_stop"))}
             elif old:
                 if (old.get("zlo"), old.get("zhi")) != (c.get("zlo"), c.get("zhi")):
                     self.state[s]["armed"] = True              # a new zone is a new setup
