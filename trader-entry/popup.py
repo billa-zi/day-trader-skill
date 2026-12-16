@@ -204,6 +204,7 @@ class App:
         self.bids, self.asks, self.tm, self.tm_at, self.tm_busy = {}, {}, {}, None, False
         self.change, self.corr = {}, None
         self.vv, self.vv_at, self.vv_state, self.vv_alert_at = {}, 0.0, {}, {}
+        self.flow, self.flow_alert_at = {}, {}             # sym -> (15-minute flow, 1-hour flow)
         self.reactions = {}                              # (hour, minute) -> {sym: news_reaction}
         self.seen_signals = self.count_signals()
         self.fired = {}
@@ -431,6 +432,10 @@ class App:
             v = self.vv.get(sym)
             vtxt = ("volume %.1fx (%s, %d ticks)   volatility %.1fx (%s)"
                     % (v["volume"], v["vol_label"], v["ticks"], v["volatility"], v["vlt_label"])) if v else ""
+            f15, f60 = self.flow.get(sym, (None, None))
+            if f15 and f60:
+                vtxt += "   flow: 15m buy %.0f%% / sell %.0f%%,  1h buy %.0f%% / sell %.0f%%" % (
+                    100 * f15["buy"], 100 * f15["sell"], 100 * f60["buy"], 100 * f60["sell"])
             ztxt = ("buy zone %s - %s" % (z["zlo"], z["zhi"]) if z else "") + (
                 ("   sell zone %s - %s" % (z["s_zlo"], z["s_zhi"])) if z.get("s_zlo") else "")
             card["info"].config(text=ztxt + ("\n" + vtxt if vtxt else ""),
@@ -448,12 +453,35 @@ class App:
                     v = market_stats.volume_volatility(sym)
                     if v:
                         self.vv[sym] = v
+                    self.flow[sym] = (market_stats.flow(sym, 15), market_stats.flow(sym, 60))
             finally:
                 self.vv_busy = False
         threading.Thread(target=load, daemon=True).start()
 
+    def flow_text(self, sym):
+        f15, f60 = self.flow.get(sym, (None, None))
+        if not (f15 and f60):
+            return ""
+        return ("flow (tick volume in up vs down 1-min candles):\n  last 15 min  buy %.0f%%  sell %.0f%%\n"
+                "  last hour    buy %.0f%%  sell %.0f%%\n" % (100 * f15["buy"], 100 * f15["sell"],
+                                                            100 * f60["buy"], 100 * f60["sell"]))
+
     def check_vv(self):
-        """A popup when a symbol's volume or volatility turns HIGH or LOW (at most every 30 min each)."""
+        """A popup when a symbol's volume or volatility turns HIGH or LOW (at most every 30 min each),
+        and when the last 15 minutes' flow is 70% or more on one side."""
+        for sym, (f15, _) in list(self.flow.items()):
+            v = self.vv.get(sym)
+            if not f15 or (v and v["vol_label"] == "LOW") or max(f15["buy"], f15["sell"]) < 0.70:
+                continue
+            if time.time() - self.flow_alert_at.get(sym, 0) < 1800:
+                continue
+            self.flow_alert_at[sym] = time.time()
+            side = "BUYERS" if f15["buy"] > f15["sell"] else "SELLERS"
+            self.alert("%s: %s in control" % (NAMES[sym.upper()], side),
+                       "%s, last 15 minutes: %.0f%% of the volume in %s candles.\n\n%s\n"
+                       "One-sided flow often pushes the price on; against it, a setup is weaker."
+                       % (NAMES[sym.upper()], 100 * max(f15["buy"], f15["sell"]),
+                          "up" if side == "BUYERS" else "down", self.flow_text(sym)))
         for sym, v in list(self.vv.items()):
             state = (v["vol_label"], v["vlt_label"])
             old = self.vv_state.get(sym)
@@ -466,8 +494,8 @@ class App:
             nm = NAMES[sym.upper()]
             self.alert("%s volume %s / volatility %s" % (nm, v["vol_label"], v["vlt_label"]),
                        "%s, %s bar New York:\nvolume %.1fx its usual for this time (%d ticks vs %.0f)\n"
-                       "volatility %.1fx its usual\n\n%s" % (
-                           nm, v["bar"], v["volume"], v["ticks"], v["avg_ticks"], v["volatility"],
+                       "volatility %.1fx its usual\n\n%s\n%s" % (
+                           nm, v["bar"], v["volume"], v["ticks"], v["avg_ticks"], v["volatility"], self.flow_text(sym),
                            "HIGH: big players are active, moves run further and stops get hit faster."
                            if "HIGH" in state else
                            "LOW: a quiet market, breakouts often fail and targets take longer."))

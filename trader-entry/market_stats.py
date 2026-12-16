@@ -13,6 +13,9 @@ real activity, so it is used here as the measure, always against the same time o
   volatility x  the last 12 bars' average range (high-low) / the average range of the same twelve
                 slots over the last 20 sessions. HIGH from 1.6x, LOW under 0.6x.
 
+Flow. Buying vs selling pressure: of the tick volume in the last 15 (and 60) closed 1-minute
+candles, the share in candles that closed up (buyers in charge) and down (sellers in charge).
+
 Heat map. Average 5-minute range (dollars) by New York hour and weekday over the last 40 days,
 and the share of those hours that closed up.
 
@@ -73,6 +76,20 @@ def volume_volatility(sym):
             "bar": last[0].strftime("%H:%M")}
 
 
+def flow(sym, minutes=15):
+    """Buying vs selling pressure: the tick volume of the last `minutes` CLOSED 1-minute candles that
+    closed up (buyers) against those that closed down (sellers). {'buy': share, 'sell': share,
+    'buy_ticks', 'sell_ticks'} or None. Like the volume, a proxy: a CFD has no real buy/sell tape."""
+    r = mt5.copy_rates_from_pos(sym, mt5.TIMEFRAME_M1, 1, minutes)
+    if r is None or not len(r):
+        return None
+    up = sum(int(x["tick_volume"]) for x in r if x["close"] > x["open"])
+    dn = sum(int(x["tick_volume"]) for x in r if x["close"] < x["open"])
+    if up + dn == 0:
+        return None
+    return {"buy": up / (up + dn), "sell": dn / (up + dn), "buy_ticks": up, "sell_ticks": dn}
+
+
 def heatmap(sym, days=40):
     """{(weekday, hour): (avg range, up share, bars)} in New York time."""
     cells = {}
@@ -101,6 +118,7 @@ if __name__ == "__main__":
         sys.exit("MT5 is not running or not logged in")
     for sym in ("XAUUSDm", "BTCUSDm"):
         print(sym, "volume/volatility:", volume_volatility(sym))
+        print(sym, "flow 15m:", flow(sym, 15), " 60m:", flow(sym, 60))
         r = news_reaction(sym, 8, 30)
         print(sym, "8:30 AM New York, next 30 min:", r)
         hm = heatmap(sym)
