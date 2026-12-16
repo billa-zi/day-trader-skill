@@ -175,7 +175,7 @@ class App:
 
         self.table = tk.Frame(root, bg=LINE)
         self.table.pack(fill="x", padx=14)
-        heads = ["", "status", "entry", "stop", "Target 1", "Target 2", "now", "P/L x risk",
+        heads = ["", "status", "given", "entry", "stop", "Target 1", "Target 2", "now", "P/L x risk",
                  "WIN T1", "WIN T2", "LOSS", "neither"]
         for c, h in enumerate(heads):
             tk.Label(self.table, text=h, font=(F, 9, "bold"), fg=DIM, bg=CARD2, padx=8, pady=6,
@@ -184,7 +184,7 @@ class App:
         for r, key in enumerate(ROWS, start=1):
             row = []
             for c in range(len(heads)):
-                lbl = tk.Label(self.table, font=(F, 11, "bold" if c in (0, 6, 7) else "normal"), fg=FG,
+                lbl = tk.Label(self.table, font=(F, 11, "bold" if c in (0, 7, 8) else "normal"), fg=FG,
                                bg=CARD, padx=8, pady=8, anchor="w")
                 lbl.grid(row=r, column=c, sticky="nsew", padx=(0, 1), pady=(0, 1))
                 row.append(lbl)
@@ -240,13 +240,15 @@ class App:
         chip.pack(side="right")
         mid = tk.Frame(card, bg=CARD)
         mid.pack(fill="x", padx=12)
+        arrow = tk.Label(mid, font=(F, 18, "bold"), fg=FG, bg=CARD, width=2, anchor="w")
+        arrow.pack(side="left")                            # its own fixed slot: the price never shifts
         price = tk.Label(mid, font=(F, 24, "bold"), fg=FG, bg=CARD)
         price.pack(side="left")
         side = tk.Label(mid, font=(F, 10), fg=DIM, bg=CARD, justify="left")
         side.pack(side="left", padx=12)
         info = tk.Label(card, font=(F, 10), fg=DIM, bg=CARD, anchor="w", justify="left", wraplength=780)
         info.pack(fill="x", padx=12, pady=(0, 8))
-        return {"price": price, "side": side, "chip": chip, "info": info}
+        return {"price": price, "arrow": arrow, "side": side, "chip": chip, "info": info}
 
     # --- alerts -----------------------------------------------------------------------------
     def count_signals(self):
@@ -444,8 +446,9 @@ class App:
         if not card:
             return
         digits = 3 if key == "DXYM" else 2
-        card["price"].config(text=("%s %." + str(digits) + "f") % (arrow, t.bid) if arrow else
-                             ("%." + str(digits) + "f") % t.bid, fg=color)
+        card["price"].config(text=("%." + str(digits) + "f") % t.bid, fg=color)
+        if arrow:                                          # keep the last arrow until the price turns
+            card["arrow"].config(text=arrow, fg=color)
         when = ny(dt.datetime.fromtimestamp(t.time_msc / 1000, UTC)).strftime("%H:%M:%S")
         card["side"].config(text=("ask %." + str(digits) + "f\nlast tick %s") % (t.ask, when))
         ch = self.change.get(key)
@@ -587,7 +590,15 @@ class App:
                 status += "  \u26a0 NEWS"
             if e.get("trend") and status != "OPEN":          # with or against the 1-hour trend
                 status += "  \u2714 trend" if e["trend"] == "with" else "  \u2716 trend"
-            vals = [label, status, "%.2f" % entry, "%.2f" % stop,
+            given = "-"
+            if e.get("since"):                                # how long ago this entry was set
+                try:
+                    age = (now - dt.datetime.strptime(e["since"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC))
+                    m = int(age.total_seconds() // 60)
+                    given = ("%d min ago" % m) if m < 60 else ("%dh %02dm ago" % divmod(m, 60))
+                except ValueError:
+                    pass
+            vals = [label, status, given, "%.2f" % entry, "%.2f" % stop,
                     "%.2f" % t1 if t1 else "-", "%.2f" % t2 if t2 else "-",
                     "%.2f" % px if px else "--", "%+.2fx" % r_now if r_now is not None else "--",
                     tm.get("t1", "..."), tm.get("t2", "..."), tm.get("stop", "..."), tm.get("neither", "...")]
@@ -595,11 +606,12 @@ class App:
                 lbl.config(text=v, fg=FG)
             row[0].config(fg=GREEN if side == "buy" else RED)
             row[1].config(fg=GREEN if e.get("status") == "open" else MUTED if e.get("trend") == "against" else AMBER)
-            row[3].config(fg=RED)
-            row[4].config(fg=GREEN); row[5].config(fg=GREEN)
+            row[2].config(fg=DIM)
+            row[4].config(fg=RED)
+            row[5].config(fg=GREEN); row[6].config(fg=GREEN)
             if r_now is not None:
-                row[7].config(fg=GREEN if r_now > 0 else RED if r_now < 0 else FG)
-            row[8].config(fg=GREEN); row[9].config(fg=GREEN); row[10].config(fg=RED); row[11].config(fg=DIM)
+                row[8].config(fg=GREEN if r_now > 0 else RED if r_now < 0 else FG)
+            row[9].config(fg=GREEN); row[10].config(fg=GREEN); row[11].config(fg=RED); row[12].config(fg=DIM)
             if e.get("status") == "open" and px:
                 self.check_exits(key, label, side, e, entry, stop, t1, t2, px, now)
 

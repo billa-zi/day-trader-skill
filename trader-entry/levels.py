@@ -23,6 +23,7 @@ import json
 import math
 import os
 import sys
+import time
 
 import MetaTrader5 as mt5
 
@@ -103,9 +104,11 @@ def compute(sym):
         return None
     # the closest band on each side (within 3/4 of an H1 ATR of the nearest level), most touches wins
     near = max(z[0] for z in below)
-    sup = max([z for z in below if z[0] >= near - 0.75 * a1], key=lambda z: (z[1], z[0]))[0]
+    buy_band = [z for z in below if z[0] >= near - 0.75 * a1]        # the closest levels under the price
+    sup = max(buy_band, key=lambda z: (z[1], z[0]))[0]
     near = min(z[0] for z in above)
-    res = max([z for z in above if z[0] <= near + 0.75 * a1], key=lambda z: (z[1], -z[0]))[0]
+    sell_band = [z for z in above if z[0] <= near + 0.75 * a1]       # the closest levels over the price
+    res = max(sell_band, key=lambda z: (z[1], -z[0]))[0]
     # BUY: a bullish close back above support; stop a full 5-minute ATR under the zone
     zlo, zhi = round(sup - 0.5 * a5, 2), round(sup + 0.5 * a5, 2)
     stop = down(zlo - a5)
@@ -117,7 +120,7 @@ def compute(sym):
     return {
         "price": round(px, 2), "support": round(sup, 2), "resistance": round(res, 2), "trend": trend,
         "atr5": round(a5, 2),
-        "below": [round(z[0], 2) for z in below], "above": [round(z[0], 2) for z in above],
+        "below": [round(z[0], 2) for z in buy_band], "above": [round(z[0], 2) for z in sell_band],
         "zone": {"zlo": zlo, "zhi": zhi, "floor": round(sup, 2), "stop": stop,
                  "s_zlo": szlo, "s_zhi": szhi, "s_ceiling": round(res, 2), "s_stop": sstop,
                  "up15": round(res, 2), "dn15": round(zlo, 2), "dn60": None, "trend": trend},
@@ -153,27 +156,36 @@ def update(write=False):
             old, z, keep = zf.get(sym, {}), lv["zone"], STICK * lv["atr5"]
             # a zone stays put while its level is the same S/R (within STICK 5-minute ATRs), so it
             # does not drift with every bar's ATR, and the one-setup-per-visit rule keeps working
-            # ...and also while the old level is still one of the S/R levels on its side of the price:
-            # two levels of about equal strength must not take turns every minute
+            # ...and also while the old level is still one of the CLOSEST S/R levels on its side (the band
+            # the choice is made from): two levels of about equal strength must not take turns every
+            # minute, but once the price moves on and the band changes, the zone moves with it
             def alive(level, side):
                 return level is not None and any(abs(level - x) <= keep for x in lv[side])
             if old.get("floor") is not None and (abs(old["floor"] - z["floor"]) <= keep
                                                  or (alive(old["floor"], "below") and old["floor"] < lv["price"])):
                 for k in ("zlo", "zhi", "floor", "stop", "dn15"):
                     z[k] = old[k]
-                lv["buy"] = dict(lv["buy"], entry=old["zhi"], stop=old["stop"],
+                lv["buy"] = dict(lv["buy"], note="auto: bullish close in %.2f-%.2f (support %.2f)"
+                                 % (old["zlo"], old["zhi"], old["floor"]), entry=old["zhi"], stop=old["stop"],
                                  targets=[round(old["zhi"] + (old["zhi"] - old["stop"]) * r, 2) for r in (1, 2)])
             if old.get("s_ceiling") is not None and (abs(old["s_ceiling"] - z["s_ceiling"]) <= keep
                                                      or (alive(old["s_ceiling"], "above")
                                                          and old["s_ceiling"] > lv["price"])):
                 for k in ("s_zlo", "s_zhi", "s_ceiling", "s_stop", "up15"):
                     z[k] = old[k]
-                lv["sell"] = dict(lv["sell"], entry=old["s_zlo"], stop=old["s_stop"],
+                lv["sell"] = dict(lv["sell"], note="auto: bearish close in %.2f-%.2f (resistance %.2f)"
+                                  % (old["s_zlo"], old["s_zhi"], old["s_ceiling"]), entry=old["s_zlo"], stop=old["s_stop"],
                                   targets=[round(old["s_zlo"] - (old["s_stop"] - old["s_zlo"]) * r, 2) for r in (1, 2)])
             zf[sym] = z
             for row, side in ((sym, "buy"), (sym + ":sell", "sell")):   # one buy row, one sell row
-                if ef.get(row, {}).get("status") != "open":            # an open trade is never changed
-                    ef[row] = lv[side]
+                prev = ef.get(row, {})
+                if prev.get("status") != "open":                       # an open trade is never changed
+                    new = dict(lv[side])
+                    same = (prev.get("entry"), prev.get("stop")) == (new["entry"], new["stop"])
+                    # when this entry was first given: kept while it stays the same, reset when it moves
+                    new["since"] = prev.get("since") if same and prev.get("since") else \
+                        time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                    ef[row] = new
         for path, data in ((zpath, zf), (epath, ef)):
             tmp = path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as fh:
