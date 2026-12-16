@@ -87,16 +87,31 @@ SESSION_BARS = 78    # 9:30 to 16:00 in 5-minute bars
 OPEN_MIN = 9 * 60 + 30
 CLOSE_MIN = 16 * 60
 CUR_CLASS = "stock"
-# Each asset class's day, in New York minutes, and its full-session bar count. Gold's Friday
-# closes at 16:58, so its Friday has 199 bars and is left out of the pool as a short session.
-SESSIONS = {"stock": (9 * 60 + 30, 16 * 60, 78), "btc": (0, 24 * 60, 288), "gold": (0, 17 * 60, 204)}
+SHIFT = 0            # minutes added to New York time to get the session clock (see SESSIONS)
+# Each asset class's day on its session clock, and its full-session bar count. Gold's day is its real
+# trading day: 18:00 New York (the reopen after the daily break) to 17:00 the next day, 23 hours,
+# 276 bars. Its session clock is New York time plus 6 hours, so the day runs 00:00 to 23:00 on it
+# and is named after the date it ends on (the Sunday 18:00 reopen is Monday's session).
+SESSIONS = {"stock": (9 * 60 + 30, 16 * 60, 78), "btc": (0, 24 * 60, 288), "gold": (0, 23 * 60, 276)}
+SHIFTS = {"gold": 6 * 60}
+
+
+def to_session(ny_min):
+    """New York minutes after midnight -> session-clock minutes."""
+    return (ny_min + SHIFT) % (24 * 60) if SHIFT else ny_min
+
+
+def session_date(local):
+    """The session (trading day) a New York time belongs to."""
+    return (local + datetime.timedelta(minutes=SHIFT)).date()
 
 
 def set_session(cls):
     """Use the given asset class's day for the replay (stock is the default)."""
-    global SESSION_BARS, OPEN_MIN, CLOSE_MIN, CUR_CLASS
+    global SESSION_BARS, OPEN_MIN, CLOSE_MIN, CUR_CLASS, SHIFT
     OPEN_MIN, CLOSE_MIN, SESSION_BARS = SESSIONS[cls]
     CUR_CLASS = cls
+    SHIFT = SHIFTS.get(cls, 0)
 MIN_SESSIONS = 20
 SAMPLE_PATHS = 160
 BAND_PATHS = 2000
@@ -294,14 +309,20 @@ def parse_clock(text, what):
     return h * 60 + mi
 
 
-def clock12(minutes):
-    if minutes == 24 * 60:
+def clock12(minutes, raw=False):
+    """Session-clock minutes as New York 12-hour time (raw: already New York minutes)."""
+    if minutes == 24 * 60 and not SHIFT:
         return "midnight"          # the end of a 24-hour day (bitcoin)
+    if SHIFT and not raw:
+        minutes = (minutes - SHIFT) % (24 * 60)
     h, m = divmod(minutes, 60)
     return "%d:%02d %s" % (h % 12 or 12, m, "AM" if h < 12 else "PM")
 
 
-def clock24(minutes):
+def clock24(minutes, raw=False):
+    """Session-clock minutes as New York 24-hour time (raw: already New York minutes)."""
+    if SHIFT and not raw:
+        minutes = (minutes - SHIFT) % (24 * 60)
     return "%02d:%02d" % divmod(minutes, 60)
 
 
@@ -419,14 +440,14 @@ def parse_bars(result, now_utc):
             continue
         start = utc_of(ts)
         local = to_eastern(start)
-        mins = local.hour * 60 + local.minute - OPEN_MIN
+        mins = to_session(local.hour * 60 + local.minute) - OPEN_MIN
         if mins < 0 or mins >= SESSION_BARS * 5:
             dropped["outside_hours"] += 1
             continue
         if start + datetime.timedelta(seconds=INTERVAL) > as_of:
             dropped["not_complete"] += 1
             continue
-        bars[ts] = {"date": local.date().isoformat(), "slot": mins // 5, "start": local.strftime("%H:%M"),
+        bars[ts] = {"date": session_date(local).isoformat(), "slot": mins // 5, "start": local.strftime("%H:%M"),
                     "o": o, "h": h, "l": l, "c": c, "v": v or 0}
     return meta, [bars[t] for t in sorted(bars)], dropped
 
@@ -632,7 +653,8 @@ def load_plan(a, now_utc):
         missing = [f for f in ("entry", "stop", "target", "entry_time") if getattr(a, f) is None]
         if missing:
             raise TMError("with --symbol also give %s" % ", ".join("--" + m.replace("_", "-") for m in missing))
-        raw = {"symbol": a.symbol, "side": a.side, "date": a.date or to_eastern(now_utc).date().isoformat(),
+        set_session(asset_class(a.symbol))
+        raw = {"symbol": a.symbol, "side": a.side, "date": a.date or session_date(to_eastern(now_utc)).isoformat(),
                "entry": a.entry, "stop": a.stop, "target": a.target, "entry_time": a.entry_time,
                "setup": a.setup, "opening_range": {"minutes": a.or_minutes}, "stop_rule": a.stop_rule,
                "interval": "5m"}
@@ -677,7 +699,7 @@ def normalize_plan(raw, src="flags"):
         raise TMError("a sell needs target < entry < stop (got target %s, entry %s, stop %s)" % (target, entry, stop))
     k = None
     if raw.get("entry_time"):
-        close_min = parse_clock(raw["entry_time"], "entry_time")
+        close_min = to_session(parse_clock(raw["entry_time"], "entry_time"))
         if (close_min - OPEN_MIN) % 5:
             raise TMError("entry_time %s is not on the 5-minute grid (use the bar's close, e.g. 10:15 AM)"
                           % raw["entry_time"])
@@ -750,7 +772,7 @@ def resolve_rule(plan, entry_day):
 
 def _until12(mc):
     t = mc.get("until") or "16:00"
-    return clock12(int(t[:2]) * 60 + int(t[3:]))
+    return clock12(int(t[:2]) * 60 + int(t[3:]), raw=True)
 
 
 def lean(mc):
@@ -822,7 +844,7 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
     k = plan["entry_bar"]
     early = CUR_CLASS == "stock" and plan["date"] in NYSE_EARLY_CLOSE
     end_min = EARLY_MIN if early else CLOSE_MIN
-    until_min = end_min if until is None else parse_clock(until, "--until")
+    until_min = end_min if until is None else to_session(parse_clock(until, "--until"))
     if (until_min - OPEN_MIN) % 5 or until_min > end_min:
         raise TMError("--until must be on the 5-minute grid and no later than %s%s"
                       % (clock12(end_min), " (an early close)" if early else ""))
@@ -888,7 +910,7 @@ def pc(x):
 def report(doc):
     p, m, h = doc["plan"], doc["mc"], doc["history"]
     long = p["side"] == "buy"
-    until = clock12(int(m["until"][:2]) * 60 + int(m["until"][3:]))
+    until = clock12(int(m["until"][:2]) * 60 + int(m["until"][3:]), raw=True)
     wd = WEEKDAYS[datetime.date.fromisoformat(p["date"]).weekday()]
     r = p["target_r"]
     lines = [
