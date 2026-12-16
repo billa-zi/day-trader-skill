@@ -34,6 +34,7 @@ import MetaTrader5 as mt5
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import news                                         # noqa: E402
+import confirm                                      # noqa: E402
 
 UTC = dt.timezone.utc
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -134,6 +135,7 @@ class Watcher:
         with_trend, hot = self.context(side, c)
         self.say("%s %s setup at %.2f: running 10,000 replays first..." % (sym, side.upper(), entry))
         r1, r2 = self.odds(sym, side, bar, entry, stop, round(t1, 2), round(target, 2))
+        tn, ttot, tdetail = confirm.score(sym, side)          # the indicators' second opinion
         rec = {"symbol": sym, "side": side, "bar": hm(bar), "entry": round(entry, 2), "stop": stop,
                "target_1r": round(t1, 2), "target_2r": round(target, 2), "risk": round(risk, 2),
                "trend": with_trend, "news": hot,
@@ -142,6 +144,7 @@ class Watcher:
                "loss": r2[1] if isinstance(r2, tuple) else None,
                "neither": r2[2] if isinstance(r2, tuple) else None,
                "tm_error": None if isinstance(r2, tuple) else r2,
+               "tools": confirm.label(tn, ttot), "tools_detail": tdetail,
                "at": dt.datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")}
         os.makedirs(TRADER, exist_ok=True)
         with open(SIGNALS, "a", encoding="utf-8") as fh:

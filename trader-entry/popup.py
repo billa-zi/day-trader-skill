@@ -49,6 +49,7 @@ import levels                                       # noqa: E402 - fresh zones a
 import news                                         # noqa: E402 - US economic calendar
 import live                                         # noqa: E402 - the 5-second setup watch
 import market_stats                                 # noqa: E402 - volume, volatility, heat map, news moves
+import results                                      # noqa: E402 - what each reported setup did
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TRADER = os.path.join(ROOT, "trader")
@@ -153,6 +154,8 @@ class App:
         self.dot.pack(side="right")
         self.clock = tk.Label(head, font=(F, 11), fg=DIM, bg=BG)
         self.clock.pack(side="right", padx=6)
+        tk.Button(head, text="RESULTS", font=(F, 9, "bold"), fg=FG, bg=CARD2, activebackground=LINE,
+                  activeforeground=FG, relief="flat", padx=10, command=self.open_results).pack(side="right", padx=4)
         tk.Button(head, text="HEAT MAP", font=(F, 9, "bold"), fg=FG, bg=CARD2, activebackground=LINE,
                   activeforeground=FG, relief="flat", padx=10, command=self.open_heatmap).pack(side="right", padx=10)
 
@@ -198,7 +201,17 @@ class App:
                                      "neither = still open at flat-by. Every NEW SETUP is replayed before it pops up.")
         self.tm_note.pack(fill="x", padx=14, pady=(6, 0))
         self.signal = tk.Label(root, font=(F, 10), fg=GREEN, bg=BG, anchor="w", justify="left", wraplength=800)
-        self.signal.pack(fill="x", padx=14, pady=(6, 12))
+        self.signal.pack(fill="x", padx=14, pady=(6, 2))
+        lg = tk.Frame(root, bg=BG)
+        lg.pack(fill="x", padx=14, pady=(10, 2))
+        tk.Label(lg, text="TRADING LOG", font=(F, 12, "bold"), fg=FG, bg=BG).pack(side="left")
+        tk.Label(lg, text="every setup, had you taken it  \u2022  RESULTS button for all", font=(F, 9),
+                 fg=MUTED, bg=BG).pack(side="right")
+        self.score = tk.Label(root, font=(F, 10, "bold"), fg=DIM, bg=BG, anchor="w", justify="left", wraplength=800)
+        self.score.pack(fill="x", padx=14)
+        self.log_lbl = tk.Label(root, font=("Consolas", 9), fg=DIM, bg=CARD, anchor="w", justify="left", padx=10, pady=6)
+        self.log_lbl.pack(fill="x", padx=14, pady=(4, 12))
+        self.rows_done, self.score_at = [], 0.0
 
         self.zones, self.entries, self.files_at, self.last = {}, {}, 0.0, {}
         self.bids, self.asks, self.tm, self.tm_at, self.tm_busy = {}, {}, {}, None, False
@@ -527,9 +540,78 @@ class App:
                            if "HIGH" in state else
                            "LOW: a quiet market, breakouts often fail and targets take longer."))
 
+    def update_score(self):
+        """Every minute, off the UI thread: how each reported setup did (results.py)."""
+        if time.time() - self.score_at < 60 or getattr(self, "score_busy", False) or not self.ok:
+            return
+        self.score_at, self.score_busy = time.time(), True
+
+        def load():
+            try:
+                self.rows_done = results.record()
+            except Exception:                            # noqa: BLE001 - keep the last record
+                pass
+            finally:
+                self.score_busy = False
+        threading.Thread(target=load, daemon=True).start()
+
+    def draw_score(self):
+        if not self.rows_done:
+            self.score.config(text="RESULTS: no setups reported yet")
+            return
+        lines = []
+        for sg, o in reversed(self.rows_done[-6:]):          # the latest six setups
+            lines.append("%s NY  %-8s %-4s entry %-10s stop %-10s %-7s %+.2fR  T1 %s" % (
+                ny(results.bar_time(sg)).strftime("%m-%d %H:%M"), NAMES.get(sg["symbol"].upper(), sg["symbol"]),
+                sg.get("side", "buy").upper(), sg["entry"], sg["stop"], o["result"], o["r"],
+                "touched" if o["t1"] else "-"))
+        self.log_lbl.config(text="\n".join(lines))
+        m = results.summary(self.rows_done)
+        if not m["n"]:
+            self.score.config(text="RESULTS: %d setup(s), all still open" % m["open"], fg=DIM)
+            return
+        self.score.config(fg=GREEN if m["r"] > 0 else RED if m["r"] < 0 else DIM, text=(
+            "%d finished: WIN T2 %d  \u2022  LOSS %d  \u2022  flat-by %d"
+            "  \u2022  Target 1 touched %d (%.0f%%)  \u2022  total %+.1fR%s" % (
+                m["n"], m["win"], m["loss"], m["flat"], m["t1"], 100 * m["t1"] / m["n"], m["r"],
+                ("  \u2022  %d still open" % m["open"]) if m["open"] else "")))
+
+    def open_results(self):
+        """A window listing every reported setup and what it did."""
+        win = tk.Toplevel(self.root, bg=BG)
+        win.title("Results")
+        win.attributes("-topmost", True)
+        tk.Label(win, text="RESULTS  \u2022  every setup the watch reported, had you taken it",
+                 font=(F, 12, "bold"), fg=FG, bg=BG).pack(anchor="w", padx=14, pady=(12, 4))
+        grid = tk.Frame(win, bg=LINE)
+        grid.pack(fill="x", padx=14)
+        heads = ["bar (NY)", "symbol", "side", "entry", "stop", "Target 1", "Target 2", "trend", "replay WIN T2",
+                 "result", "R", "T1 touched"]
+        for c, h in enumerate(heads):
+            tk.Label(grid, text=h, font=(F, 9, "bold"), fg=DIM, bg=CARD2, padx=6, pady=4,
+                     anchor="w").grid(row=0, column=c, sticky="nsew", padx=(0, 1), pady=(0, 1))
+        for r, (sg, o) in enumerate(reversed(self.rows_done[-40:]), start=1):
+            col = {"WIN T2": GREEN, "LOSS": RED}.get(o["result"], AMBER if o["result"] == "OPEN" else FG)
+            vals = [ny(results.bar_time(sg)).strftime("%m-%d %H:%M"), NAMES.get(sg["symbol"].upper(), sg["symbol"]),
+                    sg.get("side", "buy").upper(), sg["entry"], sg["stop"], sg.get("target_1r", "-"), sg["target_2r"],
+                    {True: "with", False: "against"}.get(sg.get("trend"), "-"),
+                    ("%.0f%%" % (100 * sg["win_2r"])) if sg.get("win_2r") is not None else "-",
+                    o["result"], "%+.2f" % o["r"], "yes" if o["t1"] else "no"]
+            for c, v in enumerate(vals):
+                tk.Label(grid, text=v, font=(F, 9), fg=col if c in (9, 10) else FG, bg=CARD, padx=6, pady=3,
+                         anchor="w").grid(row=r, column=c, sticky="nsew", padx=(0, 1), pady=(0, 1))
+        tk.Label(win, font=(F, 9), fg=MUTED, bg=BG, justify="left", anchor="w", wraplength=1000, text=(
+            "Each setup is entered at its candle's close and followed on 1-minute bars: WIN T2 = Target 2 before the "
+            "stop (+2R), LOSS = stop first (-1R), FLAT = neither by flat-by (closed there), OPEN = still running. "
+            "'T1 touched' = Target 1 came before the stop (a Target 1 trader's win). A candle that reaches both counts "
+            "as the stop. No spread or commission: real results are a bit worse. Saved in trader/results.csv."
+        )).pack(fill="x", padx=14, pady=(8, 12))
+
     def update_stats(self):
         """1-hour change for each card and the gold-DXY correlation (every 5 s: bars change slowly)."""
         self.update_vv()
+        self.update_score()
+        self.draw_score()
         self.check_vv()
         if not self.ok:
             return
@@ -590,6 +672,8 @@ class App:
                 status += "  \u26a0 NEWS"
             if e.get("trend") and status != "OPEN":          # with or against the 1-hour trend
                 status += "  \u2714 trend" if e["trend"] == "with" else "  \u2716 trend"
+            if e.get("tools") and status != "OPEN":          # EMA / RSI / MACD on 5m, 15m, 1h
+                status += "  tools " + e["tools"].split()[0]
             given = "-"
             if e.get("since"):                                # how long ago this entry was set
                 try:
@@ -735,7 +819,9 @@ class App:
                                                                  ("%.2f" % s["target_1r"]) if s.get("target_1r") else "-",
                                                                  s["target_2r"],
                        {True: "WITH the 1-hour trend\n", False: "AGAINST the 1-hour trend\n"}.get(s.get("trend"), ""),
-                       ("US NEWS close: %s\n" % s["news"]) if s.get("news") else "", odds))
+                       (("US NEWS close: %s\n" % s["news"]) if s.get("news") else "")
+                       + (("Indicators: %s  (%s)\n" % (s["tools"], s.get("tools_detail", ""))) if s.get("tools") else ""),
+                       odds))
         self.seen_signals = len(rows)
 
 

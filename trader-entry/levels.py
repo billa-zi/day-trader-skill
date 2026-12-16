@@ -27,6 +27,9 @@ import time
 
 import MetaTrader5 as mt5
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import confirm                                      # noqa: E402 - EMA / RSI / MACD second opinion
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TRADER = os.path.join(ROOT, "trader")
 SYMBOLS = ("XAUUSDm", "BTCUSDm")
@@ -153,6 +156,10 @@ def update(write=False):
         except (OSError, ValueError):
             ef = {}
         for sym, lv in out.items():
+            ch = confirm.checks(sym)                         # the indicators, once per symbol
+            for side in ("buy", "sell"):
+                n, tot, txt = confirm.score(sym, side, ch)
+                lv[side + "_tools"] = {"tools": confirm.label(n, tot), "tools_n": n, "tools_detail": txt}
             old, z, keep = zf.get(sym, {}), lv["zone"], STICK * lv["atr5"]
             # a zone stays put while its level is the same S/R (within STICK 5-minute ATRs), so it
             # does not drift with every bar's ATR, and the one-setup-per-visit rule keeps working
@@ -180,7 +187,7 @@ def update(write=False):
             for row, side in ((sym, "buy"), (sym + ":sell", "sell")):   # one buy row, one sell row
                 prev = ef.get(row, {})
                 if prev.get("status") != "open":                       # an open trade is never changed
-                    new = dict(lv[side])
+                    new = dict(lv[side], **lv[side + "_tools"])
                     same = (prev.get("entry"), prev.get("stop")) == (new["entry"], new["stop"])
                     # when this entry was first given: kept while it stays the same, reset when it moves
                     new["since"] = prev.get("since") if same and prev.get("since") else \
