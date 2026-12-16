@@ -148,7 +148,7 @@ class Watcher:
                # the grade: four checks that each raise the odds; A = all four, B = three, C = fewer
                #   with the 1-hour trend / indicators 7 of 9 or more / the time machine's Target 2 first at
                #   34% or more (above the 33% that breaks even at 2R) / no high-impact US release close
-               "grade": "ABCC"[min(3, 4 - sum([with_trend is True, tn >= 7,
+               "grade": "ABCC"[min(3, 4 - sum([with_trend is True, ttot and tn >= 0.7 * ttot,
                                                isinstance(r2, tuple) and r2[0] >= 0.34, not hot]))],
                "at": dt.datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")}
         os.makedirs(TRADER, exist_ok=True)

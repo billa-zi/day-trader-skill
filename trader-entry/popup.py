@@ -272,7 +272,7 @@ class App:
             tb.pack(fill="x", padx=8, pady=(2, 8))
 
             def cell(r, c, text="", fg=DIM, bold=False, span=1):
-                lb = tk.Label(tb, text=text, font=(F, 7, "bold" if bold else "normal"), fg=fg, bg=CARD2 if bold else CARD,
+                lb = tk.Label(tb, text=text, font=(F, 8, "bold" if bold else "normal"), fg=fg, bg=CARD2 if bold else CARD,
                               padx=3, pady=1, anchor="w")
                 lb.grid(row=r, column=c, columnspan=span, sticky="nsew", padx=(0, 1), pady=(0, 1))
                 return lb
@@ -556,7 +556,7 @@ class App:
             fl = self.flow.get(sym, {})
             for m in (1, 5, 15, 60):
                 f = fl.get(m)
-                c["f%d" % m].config(text=("%.0f%%" % (100 * f["buy"])) if f else "-",
+                c["f%d" % m].config(text=("%.0f%% %s" % (100 * f["buy"], "\u25ae" * round(5 * f["buy"]) + "\u25af" * (5 - round(5 * f["buy"])))) if f else "-",
                                     fg=(GREEN if f["buy"] > 0.5 else RED if f["buy"] < 0.5 else FG) if f else DIM)
 
     def update_vv(self):
@@ -656,11 +656,12 @@ class App:
         if not m["n"]:
             self.score.config(text="RESULTS: %d setup(s), all still open" % m["open"], fg=DIM)
             return
+        n = m["n"]
         self.score.config(fg=GREEN if m["r"] > 0 else RED if m["r"] < 0 else DIM, text=(
-            "%d finished: WIN T2 %d  \u2022  LOSS %d  \u2022  flat-by %d"
-            "  \u2022  Target 1 touched %d (%.0f%%)  \u2022  total %+.1fR%s" % (
-                m["n"], m["win"], m["loss"], m["flat"], m["t1"], 100 * m["t1"] / m["n"], m["r"],
-                ("  \u2022  %d still open" % m["open"]) if m["open"] else "")))
+            "%d finished   \u2022   Target 1 reached %d (%.0f%%)   \u2022   Target 2 reached %d (%.0f%%)   \u2022   "
+            "Stop hit %d (%.0f%%)   \u2022   day ended %d   \u2022   total %+.1f x risk%s" % (
+                n, m["t1"], 100 * m["t1"] / n, m["win"], 100 * m["win"] / n, m["loss"], 100 * m["loss"] / n,
+                m["flat"], m["r"], ("   \u2022   %d still open" % m["open"]) if m["open"] else "")))
 
     def open_results(self):
         """A window listing every reported setup and what it did."""
@@ -749,7 +750,7 @@ class App:
         fl = self.flow.get(DXY, {})
         for m in (1, 5, 15, 60):
             f = fl.get(m)
-            c["f%d" % m].config(text=("%.0f%%" % (100 * f["buy"])) if f else "-",
+            c["f%d" % m].config(text=("%.0f%% %s" % (100 * f["buy"], "\u25ae" * round(5 * f["buy"]) + "\u25af" * (5 - round(5 * f["buy"])))) if f else "-",
                                 fg=(GREEN if f["buy"] > 0.5 else RED if f["buy"] < 0.5 else FG) if f else DIM)
 
     # --- current entries ----------------------------------------------------------------------
@@ -778,7 +779,7 @@ class App:
             if e.get("trend") and status != "OPEN":          # with or against the 1-hour trend
                 status += "  \u2714 trend" if e["trend"] == "with" else "  \u2716 trend"
             if e.get("tools") and status != "OPEN":          # EMA / RSI / MACD on 5m, 15m, 1h
-                status += "  tools " + e["tools"].split()[0]
+                status += "  score " + e["tools"]
             given = "-"
             if e.get("since"):                                # how long ago this entry was set
                 try:
@@ -789,8 +790,9 @@ class App:
                     pass
             vals = [label, status, given, "%.2f" % entry, "%.2f" % stop,
                     "%.2f" % t1 if t1 else "-", "%.2f" % t2 if t2 else "-",
-                    "%.2f" % px if px else "--", ("%+.1f x risk" % r_now) if r_now is not None else "--",
-                    tm.get("t1", "..."), tm.get("t2", "..."), tm.get("stop", "..."), tm.get("neither", "...")]
+                    "%.2f" % px if px else "--", (("%+.1f x risk" % r_now) if e.get("status") == "open" else
+                     ("%.2f to entry" % abs(px - entry))) if r_now is not None else "--",
+                    *[("wait" if tm.get(k) == "err" else tm.get(k, "running...")) for k in ("t1", "t2", "stop", "neither")]]
             for lbl, v in zip(row, vals):
                 lbl.config(text=v, fg=FG)
             row[0].config(fg=GREEN if side == "buy" else RED)
@@ -799,7 +801,7 @@ class App:
             row[4].config(fg=RED)
             row[5].config(fg=GREEN); row[6].config(fg=GREEN)
             if r_now is not None:
-                row[8].config(fg=GREEN if r_now > 0 else RED if r_now < 0 else FG)
+                row[8].config(fg=(GREEN if r_now > 0 else RED if r_now < 0 else FG) if e.get("status") == "open" else DIM)
             row[9].config(fg=GREEN); row[10].config(fg=GREEN); row[11].config(fg=RED); row[12].config(fg=DIM)
             if e.get("status") == "open" and px:
                 self.check_exits(key, label, side, e, entry, stop, t1, t2, px, now)
@@ -927,7 +929,7 @@ class App:
                        {True: "WITH the 1-hour trend\n", False: "AGAINST the 1-hour trend\n"}.get(s.get("trend"), ""),
                        (("US NEWS close: %s\n" % s["news"]) if s.get("news") else "")
                        + (("Indicators: %s  (%s)\n" % (s["tools"], s.get("tools_detail", ""))) if s.get("tools") else "")
-                       + (("Grade %s: A = with the trend, indicators 7/9+, Target 2 first 34%%+, no news "
+                       + (("Grade %s: A = with the trend, indicators 70%%+ agree, Target 2 first 34%%+, no news "
                            "close; B = three of those; C = fewer.\n" % s["grade"]) if s.get("grade") else ""),
                        odds))
         self.seen_signals = len(rows)

@@ -6,8 +6,10 @@ On each of the 5-minute, 15-minute and 1-hour charts (closed bars):
   EMA    buy: EMA 20 above EMA 50 (the trend points up)          sell: below
   RSI    buy: RSI 14 between 45 and 70 (strength, not exhausted)  sell: between 30 and 55
   MACD   buy: histogram above zero or rising                      sell: below zero or falling
+  STOCH  buy: Stochastic %K above its 3-bar average, under 80      sell: below it, above 20
+  BOLL   buy: close above the Bollinger middle band (20)            sell: below it
 
-The score is how many of the nine agree. 7-9 strong, 4-6 mixed, 0-3 weak. It is a second opinion on
+The score is how many of the fifteen agree: 70%+ strong, 45%+ mixed, less weak. It is a second opinion on
 the S/R zones and the time machine, never an order.
 """
 import sys
@@ -44,8 +46,16 @@ def checks(sym):
         e20, e50 = ema(c, 20), ema(c, 50)
         macd = [a - b for a, b in zip(ema(c, 12), ema(c, 26))]
         sig = ema(macd, 9)
+        hi = [float(x["high"]) for x in r]
+        lo = [float(x["low"]) for x in r]
+        ks = []                                            # Stochastic %K (14) over the last 3 bars
+        for i in range(len(c) - 3, len(c)):
+            h14, l14 = max(hi[i - 13:i + 1]), min(lo[i - 13:i + 1])
+            ks.append(100 * (c[i] - l14) / (h14 - l14) if h14 > l14 else 50)
+        mid = sum(c[-20:]) / 20                            # Bollinger middle band (20)
         out[name] = {"ema": 1 if e20[-1] > e50[-1] else -1, "rsi": rsi(c),
-                     "hist": macd[-1] - sig[-1], "hist_prev": macd[-2] - sig[-2]}
+                     "hist": macd[-1] - sig[-1], "hist_prev": macd[-2] - sig[-2],
+                     "k": ks[-1], "d": sum(ks) / 3, "above_mid": c[-1] > mid}
     return out
 
 
@@ -61,17 +71,19 @@ def score(sym, side, ch=None):
         buy = side == "buy"
         ok = [x["ema"] == (1 if buy else -1),
               (45 <= x["rsi"] <= 70) if buy else (30 <= x["rsi"] <= 55),
-              (x["hist"] > 0 or x["hist"] > x["hist_prev"]) if buy else (x["hist"] < 0 or x["hist"] < x["hist_prev"])]
+              (x["hist"] > 0 or x["hist"] > x["hist_prev"]) if buy else (x["hist"] < 0 or x["hist"] < x["hist_prev"]),
+              (x["k"] > x["d"] and x["k"] < 80) if buy else (x["k"] < x["d"] and x["k"] > 20),
+              x["above_mid"] if buy else not x["above_mid"]]
         n += sum(ok)
-        tot += 3
-        parts.append("%s %s" % (name, " ".join(t if o else "." for t, o in zip("ERM", ok))))
+        tot += 5
+        parts.append("%s %s" % (name, " ".join(t if o else "." for t, o in zip("ERMSB", ok))))
     return n, tot, "  ".join(parts)
 
 
 def label(n, tot):
     if not tot:
         return "-"
-    return "%d/%d %s" % (n, tot, "strong" if n >= 7 else "mixed" if n >= 4 else "weak")
+    return "%d/%d %s" % (n, tot, "strong" if n >= 0.7 * tot else "mixed" if n >= 0.45 * tot else "weak")
 
 
 if __name__ == "__main__":

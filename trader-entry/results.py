@@ -112,7 +112,7 @@ def summary(rows):
     n = len(done)
     return {"n": n, "open": len(rows) - n, "win": sum(o["result"] == "WIN T2" for o in done),
             "loss": sum(o["result"] == "LOSS" for o in done), "flat": sum(o["result"] == "FLAT" for o in done),
-            "t1": sum(o["t1"] for o in done), "r": sum(o["r"] for o in done)}
+            "t1": sum(o["t1"] for o in done), "r": sum(o["r"] for o in done)}  # win = Target 2 first
 
 
 if __name__ == "__main__":
