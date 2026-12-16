@@ -106,8 +106,12 @@ def release_reaction(sym, releases, span_min=30):
         return None
     beat = [m for m, b in moves if b is True]
     miss = [m for m, b in moves if b is False]
+    ups = [m for m, _ in moves if m > 0]
+    dns = [-m for m, _ in moves if m < 0]
     return {"up": sum(m > 0 for m, _ in moves) / len(moves), "down": sum(m < 0 for m, _ in moves) / len(moves),
             "median": statistics.median(abs(m) for m, _ in moves), "n": len(moves),
+            "up_size": statistics.median(ups) if ups else 0.0, "down_size": statistics.median(dns) if dns else 0.0,
+            "up_max": max(ups) if ups else 0.0, "down_max": max(dns) if dns else 0.0,
             "beat_up": (sum(m > 0 for m in beat) / len(beat)) if beat else None, "beat_n": len(beat),
             "miss_up": (sum(m > 0 for m in miss) / len(miss)) if miss else None, "miss_n": len(miss)}
 

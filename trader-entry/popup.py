@@ -149,7 +149,7 @@ class App:
 
         head = tk.Frame(root, bg=BG)
         head.pack(fill="x", padx=14, pady=(12, 4))
-        tk.Label(head, text="TRADE WINDOW", font=(F, 15, "bold"), fg=FG, bg=BG).pack(side="left")
+        tk.Label(head, text="TRADE WINDOW", font=(F, 12, "bold"), fg=FG, bg=BG).pack(side="left")
         self.dot = tk.Label(head, text="●", font=(F, 12), fg=GREEN, bg=BG)
         self.dot.pack(side="right")
         self.clock = tk.Label(head, font=(F, 11), fg=DIM, bg=BG)
@@ -160,19 +160,24 @@ class App:
                   activeforeground=FG, relief="flat", padx=10, command=self.open_heatmap).pack(side="right", padx=10)
 
         self.cards = {}
-        for key in ("XAUUSDM", "DXYM", "BTCUSDM"):          # gold, its dollar, then bitcoin
-            self.cards[key] = self.make_card(key)
+        row = tk.Frame(root, bg=BG)                       # gold, its dollar and bitcoin side by side
+        row.pack(fill="x", padx=11, pady=2)
+        for key in ("XAUUSDM", "DXYM", "BTCUSDM"):
+            self.cards[key] = self.make_card(key, row)
 
-        nw = tk.Frame(root, bg=CARD)                     # the next US release, with a countdown
-        nw.pack(fill="x", padx=14, pady=(8, 0))
-        tk.Label(nw, text="US NEWS", font=(F, 10, "bold"), fg=AMBER, bg=CARD, padx=10, pady=6).pack(side="left")
-        self.news_lbl = tk.Label(nw, font=(F, 10), fg=FG, bg=CARD, anchor="w", justify="left", wraplength=700)
-        self.news_lbl.pack(side="left", fill="x")
+        nh = tk.Frame(root, bg=BG)                       # high-impact US releases, as a table
+        nh.pack(fill="x", padx=14, pady=(8, 2))
+        tk.Label(nh, text="US NEWS (high impact)", font=(F, 10, "bold"), fg=AMBER, bg=BG).pack(side="left")
+        tk.Label(nh, text="gold / btc in the 30 min after each past release (MT5 calendar)", font=(F, 7),
+                 fg=MUTED, bg=BG).pack(side="right")
+        self.news_tbl = tk.Frame(root, bg=LINE)
+        self.news_tbl.pack(fill="x", padx=14)
+        self.news_key = None
         self.events, self.news_at = [], 0.0
 
         sec = tk.Frame(root, bg=BG)
         sec.pack(fill="x", padx=14, pady=(14, 4))
-        tk.Label(sec, text="CURRENT ENTRIES", font=(F, 12, "bold"), fg=FG, bg=BG).pack(side="left")
+        tk.Label(sec, text="CURRENT ENTRIES", font=(F, 10, "bold"), fg=FG, bg=BG).pack(side="left")
         self.tm_stamp = tk.Label(sec, text="time machine: first run...", font=(F, 9), fg=MUTED, bg=BG)
         self.tm_stamp.pack(side="right")
 
@@ -181,35 +186,35 @@ class App:
         heads = ["", "status", "given", "entry", "stop", "Target 1", "Target 2", "now", "P/L x risk",
                  "WIN T1", "WIN T2", "LOSS", "neither"]
         for c, h in enumerate(heads):
-            tk.Label(self.table, text=h, font=(F, 9, "bold"), fg=DIM, bg=CARD2, padx=8, pady=6,
+            tk.Label(self.table, text=h, font=(F, 8, "bold"), fg=DIM, bg=CARD2, padx=5, pady=3,
                      anchor="w").grid(row=0, column=c, sticky="nsew", padx=(0, 1), pady=(0, 1))
         self.cells = {}
         for r, key in enumerate(ROWS, start=1):
             row = []
             for c in range(len(heads)):
-                lbl = tk.Label(self.table, font=(F, 11, "bold" if c in (0, 7, 8) else "normal"), fg=FG,
-                               bg=CARD, padx=8, pady=8, anchor="w")
+                lbl = tk.Label(self.table, font=(F, 9, "bold" if c in (0, 7, 8) else "normal"), fg=FG,
+                               bg=CARD, padx=5, pady=3, anchor="w")
                 lbl.grid(row=r, column=c, sticky="nsew", padx=(0, 1), pady=(0, 1))
                 row.append(lbl)
             row[0].config(fg=ACCENT[key.split(":")[0]])
             self.cells[key] = row
 
-        self.tm_note = tk.Label(root, font=(F, 9), fg=MUTED, bg=BG, anchor="w", justify="left", wraplength=800,
+        self.tm_note = tk.Label(root, font=(F, 7), fg=MUTED, bg=BG, anchor="w", justify="left", wraplength=800,
                                 text="Odds: 10,000 replays to flat-by, from the live price (open) or the entry "
                                      "(watch). Target 1 = as far from the entry as the stop, Target 2 = twice that. "
                                      "WIN = that target hit first, LOSS = stop hit first (for Target 2), "
                                      "neither = still open at flat-by. Every NEW SETUP is replayed before it pops up.")
         self.tm_note.pack(fill="x", padx=14, pady=(6, 0))
-        self.signal = tk.Label(root, font=(F, 10), fg=GREEN, bg=BG, anchor="w", justify="left", wraplength=800)
+        self.signal = tk.Label(root, font=(F, 9), fg=GREEN, bg=BG, anchor="w", justify="left", wraplength=800)
         self.signal.pack(fill="x", padx=14, pady=(6, 2))
         lg = tk.Frame(root, bg=BG)
         lg.pack(fill="x", padx=14, pady=(10, 2))
-        tk.Label(lg, text="TRADING LOG", font=(F, 12, "bold"), fg=FG, bg=BG).pack(side="left")
+        tk.Label(lg, text="TRADING LOG", font=(F, 10, "bold"), fg=FG, bg=BG).pack(side="left")
         tk.Label(lg, text="every setup, had you taken it  \u2022  RESULTS button for all", font=(F, 9),
                  fg=MUTED, bg=BG).pack(side="right")
-        self.score = tk.Label(root, font=(F, 10, "bold"), fg=DIM, bg=BG, anchor="w", justify="left", wraplength=800)
+        self.score = tk.Label(root, font=(F, 8, "bold"), fg=DIM, bg=BG, anchor="w", justify="left", wraplength=800)
         self.score.pack(fill="x", padx=14)
-        self.log_lbl = tk.Label(root, font=("Consolas", 9), fg=DIM, bg=CARD, anchor="w", justify="left", padx=10, pady=6)
+        self.log_lbl = tk.Label(root, font=("Consolas", 8), fg=DIM, bg=CARD, anchor="w", justify="left", padx=8, pady=3)
         self.log_lbl.pack(fill="x", padx=14, pady=(4, 12))
         self.rows_done, self.score_at = [], 0.0
 
@@ -240,26 +245,25 @@ class App:
                 w.say("watch error: %s" % exc)
             time.sleep(5)
 
-    def make_card(self, key):
-        outer = tk.Frame(self.root, bg=ACCENT[key])
-        outer.pack(fill="x", padx=14, pady=4)
+    def make_card(self, key, parent):
+        outer = tk.Frame(parent, bg=ACCENT[key])
+        outer.pack(side="left", fill="both", expand=True, padx=3)
         card = tk.Frame(outer, bg=CARD)
         card.pack(fill="x", padx=(4, 0))                   # a coloured strip down the left edge
         top = tk.Frame(card, bg=CARD)
         top.pack(fill="x", padx=12, pady=(8, 0))
-        tk.Label(top, text=NAMES[key], font=(F, 11, "bold"), fg=ACCENT[key], bg=CARD).pack(side="left")
-        tk.Label(top, text=SUB[key], font=(F, 9), fg=MUTED, bg=CARD).pack(side="left", padx=8)
-        chip = tk.Label(top, font=(F, 9, "bold"), fg=BG, bg=MUTED, padx=6)
+        tk.Label(top, text=NAMES[key], font=(F, 9, "bold"), fg=ACCENT[key], bg=CARD).pack(side="left")
+        chip = tk.Label(top, font=(F, 8, "bold"), fg=BG, bg=MUTED, padx=4)
         chip.pack(side="right")
         mid = tk.Frame(card, bg=CARD)
         mid.pack(fill="x", padx=12)
-        arrow = tk.Label(mid, font=(F, 18, "bold"), fg=FG, bg=CARD, width=2, anchor="w")
+        arrow = tk.Label(mid, font=(F, 12, "bold"), fg=FG, bg=CARD, width=2, anchor="w")
         arrow.pack(side="left")                            # its own fixed slot: the price never shifts
-        price = tk.Label(mid, font=(F, 24, "bold"), fg=FG, bg=CARD)
+        price = tk.Label(mid, font=(F, 16, "bold"), fg=FG, bg=CARD)
         price.pack(side="left")
-        side = tk.Label(mid, font=(F, 10), fg=DIM, bg=CARD, justify="left")
+        side = tk.Label(mid, font=(F, 7), fg=DIM, bg=CARD, justify="left")
         side.pack(side="left", padx=12)
-        info = tk.Label(card, font=(F, 10), fg=DIM, bg=CARD, anchor="w", justify="left", wraplength=780)
+        info = tk.Label(card, font=(F, 8), fg=DIM, bg=CARD, anchor="w", justify="left", wraplength=270)
         info.pack(fill="x", padx=12, pady=(0, 8))
         return {"price": price, "arrow": arrow, "side": side, "chip": chip, "info": info}
 
@@ -317,7 +321,7 @@ class App:
                     self.events = news.upcoming(dt.datetime.now(UTC))
                     cal = news.mt5_calendar()
                     if cal and self.ok:                  # each report's own past releases (MT5 calendar)
-                        for t, imp, title, fc, prev in self.events[:6]:
+                        for t, imp, title, fc, prev in [e for e in self.events if e[1] == "High"][:6]:
                             if title not in self.release_rx:
                                 rel = news.past_releases(title, t, cal)[-24:]
                                 self.release_rx[title] = {sym: market_stats.release_reaction(sym, rel)
@@ -330,12 +334,12 @@ class App:
                 finally:
                     self.news_busy = False
             threading.Thread(target=load, daemon=True).start()
-        evs = [e for e in self.events if e[0] >= now - dt.timedelta(minutes=news.AFTER)]
+        evs = [e for e in self.events if e[0] >= now - dt.timedelta(minutes=news.AFTER) and e[1] == "High"]
+        self.draw_news_table(now, evs)
         if not evs:
-            self.news_lbl.config(text="no US releases left this week", fg=MUTED)
             return
         parts = []
-        for t, imp, title, fc, prev in evs[:3]:
+        for t, imp, title, fc, prev in []:
             mins = (t - now).total_seconds() / 60
             when = ("in %dh %02dm" % divmod(int(mins), 60)) if mins >= 0 else ("%d min ago" % -mins)
             parts.append("%s %s  %s New York (%s)%s" % ("\u25cf" if imp == "High" else "\u25cb", title,
@@ -366,8 +370,6 @@ class App:
             if bits:
                 parts.append("      next 30 min at this time, last %d days:  %s" % (
                     max(r["n"] for r in rx.values() if r), "   ".join(bits)))
-        hot = news.news_time(now, evs)
-        self.news_lbl.config(text="\n".join(parts), fg=RED if hot else FG)
         t, imp, title = evs[0][:3]
         mins = (t - now).total_seconds() / 60
         if imp == "High" and 0 < mins <= 15:
@@ -443,6 +445,45 @@ class App:
                         if (wd, hr) == (n.weekday(), n.hour):
                             cv.create_rectangle(x, y, x + cw, y + ch, outline="#ffffff", width=2)
         threading.Thread(target=load, daemon=True).start()
+
+    def draw_news_table(self, now, evs):
+        """One row per high-impact release: when, forecast/previous, and what gold and bitcoin did after
+        it before: up/down share, the typical up and down move, and up share when it beat/missed."""
+        rows = []
+        for t, imp, title, fc, prev in evs[:4]:
+            mins = (t - now).total_seconds() / 60
+            when = ("in %dh %02dm" % divmod(int(mins), 60)) if mins >= 0 else ("%d min ago" % -mins)
+            rel = self.release_rx.get(title, {})
+            cells = [ny(t).strftime("%a %I:%M %p"), when, title[:30], fc or "-", prev or "-"]
+            for sym, f in (("XAUUSDm", "$%.1f"), ("BTCUSDm", "$%.0f")):
+                r = rel.get(sym)
+                if r:
+                    cells.append("\u25b2%.0f%% up to +%s   \u25bc%.0f%% down to -%s" % (
+                        100 * r["up"], f % r["up_size"], 100 * r["down"], f % r["down_size"]))
+                    cells.append(("beat \u25b2%.0f%%  miss \u25b2%.0f%%" % (100 * r["beat_up"], 100 * r["miss_up"]))
+                                 if r["beat_up"] is not None and r["miss_up"] is not None else "-")
+                else:
+                    cells += ["no record yet", "-"]
+            rows.append((cells, news.news_time(now, [(t, imp, title, fc, prev)]) is not None))
+        key = repr(rows)
+        if key == self.news_key:                         # rebuild only when something changed
+            return
+        self.news_key = key
+        for w in self.news_tbl.winfo_children():
+            w.destroy()
+        heads = ["New York", "when", "report", "forecast", "previous", "GOLD next 30 min", "gold if",
+                 "BTC next 30 min", "btc if"]
+        for c, h in enumerate(heads):
+            tk.Label(self.news_tbl, text=h, font=(F, 7, "bold"), fg=DIM, bg=CARD2, padx=4, pady=2,
+                     anchor="w").grid(row=0, column=c, sticky="nsew", padx=(0, 1), pady=(0, 1))
+        if not rows:
+            tk.Label(self.news_tbl, text="no high-impact US release in the next 7 days", font=(F, 8), fg=MUTED,
+                     bg=CARD, padx=4, pady=2, anchor="w").grid(row=1, column=0, columnspan=9, sticky="nsew")
+        for r, (cells, hot) in enumerate(rows, start=1):
+            for c, v in enumerate(cells):
+                tk.Label(self.news_tbl, text=v, font=(F, 8, "bold" if c == 2 else "normal"),
+                         fg=RED if hot else (GREEN if c in (5, 7) else FG), bg=CARD, padx=4, pady=2,
+                         anchor="w").grid(row=r, column=c, sticky="nsew", padx=(0, 1), pady=(0, 1))
 
     def draw_price(self, key, sym):
         card = self.cards.get(key)
@@ -560,7 +601,7 @@ class App:
             self.score.config(text="RESULTS: no setups reported yet")
             return
         lines = []
-        for sg, o in reversed(self.rows_done[-6:]):          # the latest six setups
+        for sg, o in reversed(self.rows_done[-3:]):          # the latest three setups
             lines.append("%s NY  %-8s %-4s entry %-10s stop %-10s %-7s %+.2fR  T1 %s" % (
                 ny(results.bar_time(sg)).strftime("%m-%d %H:%M"), NAMES.get(sg["symbol"].upper(), sg["symbol"]),
                 sg.get("side", "buy").upper(), sg["entry"], sg["stop"], o["result"], o["r"],
@@ -585,7 +626,7 @@ class App:
                  font=(F, 12, "bold"), fg=FG, bg=BG).pack(anchor="w", padx=14, pady=(12, 4))
         grid = tk.Frame(win, bg=LINE)
         grid.pack(fill="x", padx=14)
-        heads = ["bar (NY)", "symbol", "side", "entry", "stop", "Target 1", "Target 2", "trend", "replay WIN T2",
+        heads = ["bar (NY)", "symbol", "side", "grade", "entry", "stop", "Target 1", "Target 2", "trend", "replay WIN T2",
                  "result", "R", "T1 touched"]
         for c, h in enumerate(heads):
             tk.Label(grid, text=h, font=(F, 9, "bold"), fg=DIM, bg=CARD2, padx=6, pady=4,
@@ -593,12 +634,13 @@ class App:
         for r, (sg, o) in enumerate(reversed(self.rows_done[-40:]), start=1):
             col = {"WIN T2": GREEN, "LOSS": RED}.get(o["result"], AMBER if o["result"] == "OPEN" else FG)
             vals = [ny(results.bar_time(sg)).strftime("%m-%d %H:%M"), NAMES.get(sg["symbol"].upper(), sg["symbol"]),
-                    sg.get("side", "buy").upper(), sg["entry"], sg["stop"], sg.get("target_1r", "-"), sg["target_2r"],
+                    sg.get("side", "buy").upper(), sg.get("grade", "-"), sg["entry"], sg["stop"], sg.get("target_1r", "-"),
+                    sg["target_2r"],
                     {True: "with", False: "against"}.get(sg.get("trend"), "-"),
                     ("%.0f%%" % (100 * sg["win_2r"])) if sg.get("win_2r") is not None else "-",
                     o["result"], "%+.2f" % o["r"], "yes" if o["t1"] else "no"]
             for c, v in enumerate(vals):
-                tk.Label(grid, text=v, font=(F, 9), fg=col if c in (9, 10) else FG, bg=CARD, padx=6, pady=3,
+                tk.Label(grid, text=v, font=(F, 9), fg=col if c in (10, 11) else FG, bg=CARD, padx=6, pady=3,
                          anchor="w").grid(row=r, column=c, sticky="nsew", padx=(0, 1), pady=(0, 1))
         tk.Label(win, font=(F, 9), fg=MUTED, bg=BG, justify="left", anchor="w", wraplength=1000, text=(
             "Each setup is entered at its candle's close and followed on 1-minute bars: WIN T2 = Target 2 before the "
@@ -813,14 +855,17 @@ class App:
                 odds = "time machine could not run: %s\n\n" % s["tm_error"]
             else:
                 odds = ""
-            self.alert("NEW %s SETUP %s" % (s.get("side", "buy").upper(), s["symbol"]),
+            self.alert("NEW %s SETUP %s%s" % (s.get("side", "buy").upper(), s["symbol"],
+                                              ("  \u2022  GRADE %s" % s["grade"]) if s.get("grade") else ""),
                        "%s %s (%s bar UTC)\nentry %.2f\nstop %.2f\nTarget 1 %s\nTarget 2 %.2f\n\n"
                        "%s%s%sSignal only: nothing was placed." % (s["symbol"], what, s["bar"], s["entry"], s["stop"],
                                                                  ("%.2f" % s["target_1r"]) if s.get("target_1r") else "-",
                                                                  s["target_2r"],
                        {True: "WITH the 1-hour trend\n", False: "AGAINST the 1-hour trend\n"}.get(s.get("trend"), ""),
                        (("US NEWS close: %s\n" % s["news"]) if s.get("news") else "")
-                       + (("Indicators: %s  (%s)\n" % (s["tools"], s.get("tools_detail", ""))) if s.get("tools") else ""),
+                       + (("Indicators: %s  (%s)\n" % (s["tools"], s.get("tools_detail", ""))) if s.get("tools") else "")
+                       + (("Grade %s: A = with the trend, indicators 7/9+, Target 2 first 34%%+, no news "
+                           "close; B = three of those; C = fewer.\n" % s["grade"]) if s.get("grade") else ""),
                        odds))
         self.seen_signals = len(rows)
 

@@ -145,6 +145,11 @@ class Watcher:
                "neither": r2[2] if isinstance(r2, tuple) else None,
                "tm_error": None if isinstance(r2, tuple) else r2,
                "tools": confirm.label(tn, ttot), "tools_detail": tdetail,
+               # the grade: four checks that each raise the odds; A = all four, B = three, C = fewer
+               #   with the 1-hour trend / indicators 7 of 9 or more / the time machine's Target 2 first at
+               #   34% or more (above the 33% that breaks even at 2R) / no high-impact US release close
+               "grade": "ABCC"[min(3, 4 - sum([with_trend is True, tn >= 7,
+                                               isinstance(r2, tuple) and r2[0] >= 0.34, not hot]))],
                "at": dt.datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")}
         os.makedirs(TRADER, exist_ok=True)
         with open(SIGNALS, "a", encoding="utf-8") as fh:
